@@ -14,6 +14,7 @@
 
 #define UDMA_STATE			0x200
 #define  UDMA_STATE_FIELDS		0x3333	/* 0 in each field is idle */
+#define  UDMA_STATE_ABORT		0x2222	/* a field reading 2 */
 #define UDMA_CHANGE_STATE		0x204
 #define  UDMA_CHANGE_NORMAL		BIT(0)
 #define  UDMA_CHANGE_DIS		BIT(1)
@@ -69,8 +70,6 @@
 #define  Q_COMP_DIS_COAL		BIT(1)
 #define  Q_SW_CTRL_RST_Q		BIT(8)
 
-#define UDMA_AXI_CFG_1			0x1e280
-
 /* Interrupt controllers in the UDMA BAR */
 #define IOFIC_MAIN			0x1c000
 #define IOFIC_M2S_ERR			0x1e000
@@ -93,9 +92,9 @@
 #define IOFIC_ABORT_MASK		0x30
 #define IOFIC_MOD(g, v)			(0x400 + (g) * 0x100 + (v) * 8)
 
-#define IOFIC_A_GRP_D_SUM		BIT(2)
-#define IOFIC_D_M2S_ERR			BIT(8)
-#define IOFIC_D_S2M_ERR			BIT(9)
+#define IOFIC_A_GRP_D_SUM		BIT_U32(2)
+#define IOFIC_D_M2S_ERR			BIT_U32(8)
+#define IOFIC_D_S2M_ERR			BIT_U32(9)
 #define M2S_ERR_IGNORED			0x480	/* AXI parity */
 #define S2M_ERR_IGNORED			0x1e0	/* no-descriptor hints, parity */
 
@@ -128,12 +127,23 @@
 #define PROTO_TCP			12
 #define PROTO_UDP			13
 
-#define TXMETA_L3_PROTO			GENMASK(4, 0)
-#define TXMETA_TSO			BIT(7)
-#define TXMETA_L4_PROTO			GENMASK(12, 8)
-#define TXMETA_IPV4_CSUM		BIT(13)
-#define TXMETA_L4_CSUM			BIT(14)
-#define TXMETA_L4_PARTIAL		BIT(17)
+/* Word 1 of a packet's first buffer descriptor */
+#define TX_L3_PROTO			GENMASK(4, 0)
+#define TX_TSO				BIT(7)
+#define TX_L4_PROTO			GENMASK(12, 8)
+#define TX_IPV4_CSUM			BIT(13)
+#define TX_L4_CSUM			BIT(14)
+#define TX_L4_PARTIAL			BIT(17)
+
+/* TX meta descriptor: word 0, then word 2 in the buffer pointer's low half */
+#define TXMETA_WORDS_VALID		GENMASK(15, 12)
+#define  TXMETA_WORD2			BIT(2)
+#define TXMETA_MSS_HI			GENMASK(19, 16)
+#define TXMETA_L3_LEN			GENMASK(7, 0)
+#define TXMETA_L3_OFF			GENMASK(15, 8)
+#define TXMETA_L4_LEN			GENMASK(21, 16)
+#define TXMETA_MSS_LO			GENMASK(31, 22)
+#define AL_ETH_TSO_MSS_MAX		9800
 
 /* Ethernet controller (BAR4) */
 #define EC_GEN_EN			0x084
@@ -155,13 +165,12 @@
 #define  EPE_P_DATA			0x0
 #define  EPE_P_MASK			0x4
 #define  EPE_P_CTRL			0x8
-#define EC_RFW_THASH_CFG_1		0x700
-#define  THASH_IP_SWAP			BIT(16)
-#define  THASH_PORT_SWAP		BIT(17)
+#define EC_RFW_THASH_CFG_1		0x700	/* 0: Toeplitz, tuples as received */
 #define EC_RFW_META			0x718
 #define  RFW_META_L3_LEN_CALC		BIT(4)
 #define EC_RFW_THASH_ADDR		0x720
 #define EC_RFW_THASH_DATA		0x724
+#define  THASH_QUEUE			GENMASK(5, 4)
 #define EC_RFW_VID_ADDR			0x730
 #define EC_RFW_VID_DATA			0x734
 #define EC_RFW_PBITS_ADDR		0x738
@@ -171,7 +180,7 @@
 #define EC_RFW_CHECKSUM			0x778
 #define  RFW_CHECKSUM_HDR_SEL		BIT(1)
 #define EC_RFW_CTRL_TABLE_DEF		0x7ac
-#define  CTRL_DEF_RSS			0x130c	/* queue by thash, UDMA by MAC table */
+#define  CTRL_DEF_RSS			0x131c	/* queue by thash, UDMA by MAC table */
 #define EC_RFW_HASH_KEY(i)		(0x800 + (i) * 4)
 #define EC_RFW_PRIO_QUEUE(i)		(0x828 + (i) * 4)
 #define EC_RFW_DEFAULT_OPT_1		0x848
@@ -258,7 +267,7 @@
 #define MAC_GEN_SD_FIFO_CTRL		0x95c
 #define  SD_FIFO_RESET			GENMASK(7, 4)
 #define MAC_GEN_MUX_SEL			0x964
-#define  MUX_SEL_KR_IN			GENMASK(15, 14)
+#define  MUX_SEL_KR_IN			GENMASK_U32(15, 14)
 #define MAC_GEN_CLK_CFG			0x968
 #define MAC_GEN_RGMII_SEL		0x974
 #define MAC_GEN_LED_CFG			0x978
@@ -269,6 +278,7 @@
 #define  ADAPTER_RESET_1GMAC		BIT(18)
 #define  ADAPTER_RESET_1GMAC_ON_FLR	BIT(26)
 #define PCI_AL_SMCC			0x110
+#define PCI_AL_SMCC_CONF_2		0x114
 #define PCI_AL_EXP_DEVCTL		0x48
 
 #endif

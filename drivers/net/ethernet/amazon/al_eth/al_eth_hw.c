@@ -12,11 +12,11 @@
 #include <linux/iopoll.h>
 #include <linux/of_mdio.h>
 #include <linux/pci.h>
+#include <linux/unaligned.h>
 #include "al_eth.h"
 #include "al_eth_regs.h"
 
 #define AL_ETH_REF_CLK_KHZ	375000
-#define AL_ETH_THASH_ENTRIES	256
 #define AL_ETH_FSM_ENTRIES	128
 #define S2M_COAL_SB_CLOCKS	200
 #define MOD_RES_TICKS		15
@@ -81,35 +81,63 @@ static const u32 al_eth_epe_act[][6] = {
 	{ 0x2800000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
 };
 
+/* Counter offsets for the 1G MAC and the 10G MAC of revision 1 parts. */
+static const u16 al_eth_mac_stat_regs[AL_MS_NUM][2] = {
+	[AL_MS_TX_FRAMES]	= { 0x068, 0x480 },
+	[AL_MS_RX_FRAMES]	= { 0x06c, 0x488 },
+	[AL_MS_FCS_ERR]		= { 0x070, 0x490 },
+	[AL_MS_ALIGN_ERR]	= { 0x074, 0x498 },
+	[AL_MS_TX_OCTETS]	= { 0x078, 0x4d0 },	/* 10G: ifOutOctets, 64 bit */
+	[AL_MS_RX_OCTETS]	= { 0x07c, 0x4d8 },	/* 10G: ifInOctets, 64 bit */
+	[AL_MS_TX_PAUSE]	= { 0x080, 0x4a0 },
+	[AL_MS_RX_PAUSE]	= { 0x084, 0x4a8 },
+	[AL_MS_IN_ERR]		= { 0x088, 0x590 },
+	[AL_MS_OUT_ERR]		= { 0x08c, 0x4f8 },
+	[AL_MS_RX_MCAST]	= { 0x094, 0x4e8 },
+	[AL_MS_RX_BCAST]	= { 0x098, 0x4f0 },
+	[AL_MS_TX_MCAST]	= { 0x0a4, 0x510 },
+	[AL_MS_TX_BCAST]	= { 0x0a8, 0x518 },
+	[AL_MS_DROP]		= { 0x0ac, 0x520 },
+	[AL_MS_UNDERSIZE]	= { 0x0b8, 0x538 },
+	[AL_MS_OVERSIZE]	= { 0x0bc, 0x578 },
+	[AL_MS_FRAGMENTS]	= { 0x0e0, 0x588 },
+	[AL_MS_JABBERS]		= { 0x0dc, 0x580 },
+	[AL_MS_TOO_LONG]	= { 0, 0x4b0 },
+	[AL_MS_IN_RANGE]	= { 0, 0x4b8 },
+	[AL_MS_TX_VLAN]		= { 0, 0x4c0 },
+	[AL_MS_RX_VLAN]		= { 0, 0x4c8 },
+	[AL_MS_HIST + 0]	= { 0x0c0, 0x540 },
+	[AL_MS_HIST + 1]	= { 0x0c4, 0x548 },
+	[AL_MS_HIST + 2]	= { 0x0c8, 0x550 },
+	[AL_MS_HIST + 3]	= { 0x0cc, 0x558 },
+	[AL_MS_HIST + 4]	= { 0x0d0, 0x560 },
+	[AL_MS_HIST + 5]	= { 0x0d4, 0x568 },
+	[AL_MS_HIST + 6]	= { 0x0d8, 0x570 },
+};
+
 static void al_rmw(void __iomem *reg, u32 clear, u32 set)
 {
 	writel((readl(reg) & ~clear) | set, reg);
 }
 
-static void al_cfg_rmw(struct pci_dev *pdev, int where, u32 clear, u32 set)
-{
-	u32 v;
-
-	pci_read_config_dword(pdev, where, &v);
-	pci_write_config_dword(pdev, where, (v & ~clear) | set);
-}
-
 static const int al_eth_flr_saved[] = { PCI_COMMAND, PCI_CACHE_LINE_SIZE,
 	PCI_BASE_ADDRESS_0, PCI_BASE_ADDRESS_2, PCI_BASE_ADDRESS_4,
-	PCI_AL_SMCC };
+	PCI_AL_SMCC, PCI_AL_SMCC_CONF_2 };
 
 static void al_eth_flr_hw(struct al_eth_adapter *adapter)
 {
 	struct pci_dev *pdev = adapter->pdev;
 	u32 saved[ARRAY_SIZE(al_eth_flr_saved)];
-	u32 mux_sel;
+	u32 ctrl, mux_sel;
 	int i;
 
 	/* Keep the 1G MAC out of the FLR and reset it separately. */
-	al_cfg_rmw(pdev, PCI_AL_ADAPTER_CTRL_0, 0, ADAPTER_RESET_1GMAC);
+	pci_read_config_dword(pdev, PCI_AL_ADAPTER_CTRL_0, &ctrl);
+	pci_write_config_dword(pdev, PCI_AL_ADAPTER_CTRL_0,
+			       ctrl | ADAPTER_RESET_1GMAC);
 	usleep_range(1000, 2000);
-	al_cfg_rmw(pdev, PCI_AL_ADAPTER_CTRL_0,
-		   ADAPTER_RESET_1GMAC | ADAPTER_RESET_1GMAC_ON_FLR, 0);
+	ctrl &= ~(ADAPTER_RESET_1GMAC | ADAPTER_RESET_1GMAC_ON_FLR);
+	pci_write_config_dword(pdev, PCI_AL_ADAPTER_CTRL_0, ctrl);
 
 	mux_sel = readl(adapter->mac + MAC_GEN_MUX_SEL);
 	for (i = 0; i < ARRAY_SIZE(saved); i++)
@@ -125,13 +153,53 @@ static void al_eth_flr_hw(struct al_eth_adapter *adapter)
 
 	/* Reset the 1G MAC with its clock at 125 MHz, then flush its FIFO. */
 	writel(0x03320501, adapter->mac + MAC_SGMII_CLK_DIV);
-	al_cfg_rmw(pdev, PCI_AL_ADAPTER_CTRL_0, 0, ADAPTER_RESET_1GMAC);
+	pci_write_config_dword(pdev, PCI_AL_ADAPTER_CTRL_0,
+			       ctrl | ADAPTER_RESET_1GMAC);
 	usleep_range(1000, 2000);
-	al_cfg_rmw(pdev, PCI_AL_ADAPTER_CTRL_0, ADAPTER_RESET_1GMAC, 0);
+	pci_write_config_dword(pdev, PCI_AL_ADAPTER_CTRL_0, ctrl);
 	writel(0x00320501, adapter->mac + MAC_SGMII_CLK_DIV);
 	usleep_range(1000, 2000);
 	al_rmw(adapter->mac + MAC_GEN_SD_FIFO_CTRL, 0, SD_FIFO_RESET);
 	al_rmw(adapter->mac + MAC_GEN_SD_FIFO_CTRL, SD_FIFO_RESET, 0);
+}
+
+static void al_eth_mac_config(struct al_eth_adapter *adapter)
+{
+	void __iomem *mac = adapter->mac;
+	u32 mdio_bits = readl(mac + MAC_GEN_CFG) &
+			(GEN_CFG_MDIO_1_10 | GEN_CFG_MDIO_POL);
+
+	if (!adapter->advanced) {
+		writel(0x40003210, mac + MAC_GEN_CLK_CFG);
+		writel(MAC_1G_CMD_DEFAULT, mac + MAC_1G_CMD_CFG);
+		writel(0, mac + MAC_1G_RX_SECTION_EMPTY);
+		writel(0xc, mac + MAC_1G_RX_SECTION_FULL);
+		writel(8, mac + MAC_1G_RX_ALMOST_EMPTY);
+		writel(8, mac + MAC_1G_RX_ALMOST_FULL);
+		writel(8, mac + MAC_1G_TX_SECTION_EMPTY);
+		writel(0xc, mac + MAC_1G_TX_SECTION_FULL);
+		writel(8, mac + MAC_1G_TX_ALMOST_EMPTY);
+		writel(8, mac + MAC_1G_TX_ALMOST_FULL);
+		writel(mdio_bits, mac + MAC_GEN_CFG);
+		writel(2, mac + MAC_GEN_MAC_1G_CFG);
+		al_rmw(mac + MAC_GEN_MUX_SEL, ~MUX_SEL_KR_IN,
+		       0x00063910 & ~MUX_SEL_KR_IN);
+		writel(0xf, mac + MAC_GEN_RGMII_SEL);
+		return;
+	}
+
+	writel(MAC_10G_CMD_DEFAULT, mac + MAC_10G_CMD_CFG);
+	writel(mdio_bits | 5, mac + MAC_GEN_CFG);
+	writel(7, mac + MAC_GEN_RXAUI_CFG);
+	writel(0x1f1, mac + MAC_GEN_SD_CFG);
+	writel(0x401, mac + MAC_GEN_XGMII_DFIFO_32_64);
+	writel(0x401, mac + MAC_GEN_XGMII_DFIFO_64_32);
+	al_rmw(mac + MAC_GEN_MUX_SEL, ~MUX_SEL_KR_IN,
+	       0x00073910 & ~MUX_SEL_KR_IN);
+	writel(0x10003210, mac + MAC_GEN_CLK_CFG);
+	writel(0x4f0, mac + MAC_GEN_SD_FIFO_CTRL);
+	writel(0x401, mac + MAC_GEN_SD_FIFO_CTRL);
+	al_rmw(mac + MAC_GEN_LED_CFG, 0xf, 0);
 }
 
 int al_eth_flr(struct al_eth_adapter *adapter)
@@ -145,6 +213,9 @@ int al_eth_flr(struct al_eth_adapter *adapter)
 	if (adapter->mdio)
 		mutex_lock(&adapter->mdio->mdio_lock);
 	al_eth_flr_hw(adapter);
+	pci_restore_msi_state(adapter->pdev);
+	/* The MDIO master needs the MAC clocks set up first. */
+	al_eth_mac_config(adapter);
 	if (adapter->mdio) {
 		al_eth_mdio_hw_init(adapter);
 		mutex_unlock(&adapter->mdio->mdio_lock);
@@ -186,6 +257,9 @@ static int al_eth_udma_init(struct al_eth_adapter *adapter)
 	ret = al_eth_udma_set_state(adapter, UDMA_S2M, UDMA_CHANGE_NORMAL);
 	if (ret)
 		return ret;
+	/* Undo the stream stop of al_eth_hw_stop(); queues enable their own. */
+	al_rmw(s2m + S2M_STREAM_CFG, S2M_STREAM_DISABLE | S2M_STREAM_FLUSH |
+	       S2M_STREAM_STOP_PREFETCH, 0);
 
 	al_rmw(m2s + M2S_DESC_PREF_CFG_2, M2S_MAX_DESC_PER_PKT,
 	       FIELD_PREP(M2S_MAX_DESC_PER_PKT, AL_ETH_MAX_TX_DESCS));
@@ -256,9 +330,25 @@ static void al_eth_ec_init(struct al_eth_adapter *adapter)
 	writel(1, ec + EC_RFW_DEFAULT_OPT_1);
 	writel(0, ec + EC_RFW_VID_ADDR);
 	writel(0, ec + EC_RFW_VID_DATA);
-	writel(THASH_IP_SWAP | THASH_PORT_SWAP, ec + EC_RFW_THASH_CFG_1);
+	writel(0, ec + EC_RFW_THASH_CFG_1);
 	al_eth_epe_init(adapter);
 	al_rmw(ec + EC_TSO_IN_CFG, TSO_IN_CFG_PAD, 0);
+}
+
+/* The key is programmed a little-endian word at a time, as the vendor does. */
+void al_eth_rss_write(struct al_eth_adapter *adapter)
+{
+	void __iomem *ec = adapter->ec;
+	int i;
+
+	for (i = 0; i < AL_ETH_RSS_KEY_SIZE / 4; i++)
+		writel(get_unaligned_le32(&adapter->rss_key[i * 4]),
+		       ec + EC_RFW_HASH_KEY(i));
+	for (i = 0; i < AL_ETH_RSS_INDIR_SIZE; i++) {
+		writel(i, ec + EC_RFW_THASH_ADDR);
+		writel(FIELD_PREP(THASH_QUEUE, adapter->rss_indir[i]),
+		       ec + EC_RFW_THASH_DATA);
+	}
 }
 
 static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
@@ -274,14 +364,7 @@ static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
 	}
 	writel(CTRL_DEF_RSS, ec + EC_RFW_CTRL_TABLE_DEF);
 
-	for (i = 0; i < ARRAY_SIZE(adapter->rss_key); i++)
-		writel((__force u32)cpu_to_be32(adapter->rss_key[i]),
-		       ec + EC_RFW_HASH_KEY(i));
-	for (i = 0; i < AL_ETH_THASH_ENTRIES; i++) {
-		writel(i, ec + EC_RFW_THASH_ADDR);
-		writel(ethtool_rxfh_indir_default(i, AL_ETH_NUM_QUEUES) << 4,
-		       ec + EC_RFW_THASH_DATA);
-	}
+	al_eth_rss_write(adapter);
 	/* Hash TCP and UDP on four tuples, other IP on two, the rest to queue 0. */
 	for (i = 0; i < AL_ETH_FSM_ENTRIES; i++) {
 		switch (i & 7) {
@@ -297,45 +380,6 @@ static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
 		writel(i, ec + EC_RFW_FSM_ADDR);
 		writel(fsm, ec + EC_RFW_FSM_DATA);
 	}
-}
-
-static void al_eth_mac_config(struct al_eth_adapter *adapter)
-{
-	void __iomem *mac = adapter->mac;
-	u32 mdio_bits = readl(mac + MAC_GEN_CFG) &
-			(GEN_CFG_MDIO_1_10 | GEN_CFG_MDIO_POL);
-
-	if (!adapter->advanced) {
-		writel(0x40003210, mac + MAC_GEN_CLK_CFG);
-		writel(MAC_1G_CMD_DEFAULT, mac + MAC_1G_CMD_CFG);
-		writel(0, mac + MAC_1G_RX_SECTION_EMPTY);
-		writel(0xc, mac + MAC_1G_RX_SECTION_FULL);
-		writel(8, mac + MAC_1G_RX_ALMOST_EMPTY);
-		writel(8, mac + MAC_1G_RX_ALMOST_FULL);
-		writel(8, mac + MAC_1G_TX_SECTION_EMPTY);
-		writel(0xc, mac + MAC_1G_TX_SECTION_FULL);
-		writel(8, mac + MAC_1G_TX_ALMOST_EMPTY);
-		writel(8, mac + MAC_1G_TX_ALMOST_FULL);
-		writel(mdio_bits, mac + MAC_GEN_CFG);
-		writel(2, mac + MAC_GEN_MAC_1G_CFG);
-		al_rmw(mac + MAC_GEN_MUX_SEL, ~MUX_SEL_KR_IN,
-		       0x00063910 & ~MUX_SEL_KR_IN);
-		writel(0xf, mac + MAC_GEN_RGMII_SEL);
-		return;
-	}
-
-	writel(MAC_10G_CMD_DEFAULT, mac + MAC_10G_CMD_CFG);
-	writel(mdio_bits | 5, mac + MAC_GEN_CFG);
-	writel(7, mac + MAC_GEN_RXAUI_CFG);
-	writel(0x1f1, mac + MAC_GEN_SD_CFG);
-	writel(0x401, mac + MAC_GEN_XGMII_DFIFO_32_64);
-	writel(0x401, mac + MAC_GEN_XGMII_DFIFO_64_32);
-	al_rmw(mac + MAC_GEN_MUX_SEL, ~MUX_SEL_KR_IN,
-	       0x00073910 & ~MUX_SEL_KR_IN);
-	writel(0x10003210, mac + MAC_GEN_CLK_CFG);
-	writel(0x4f0, mac + MAC_GEN_SD_FIFO_CTRL);
-	writel(0x401, mac + MAC_GEN_SD_FIFO_CTRL);
-	al_rmw(mac + MAC_GEN_LED_CFG, 0xf, 0);
 }
 
 void al_eth_set_frame_len(struct al_eth_adapter *adapter, int mtu)
@@ -377,7 +421,6 @@ int al_eth_hw_init(struct al_eth_adapter *adapter)
 		return ret;
 	al_eth_ec_init(adapter);
 	al_eth_rx_fwd_init(adapter);
-	al_eth_mac_config(adapter);
 	al_eth_set_frame_len(adapter, adapter->netdev->mtu);
 	al_eth_pause_config(adapter, false, false);
 	return 0;
@@ -539,6 +582,16 @@ void al_eth_irq_mask_all(struct al_eth_adapter *adapter)
 		writel(~0, main + IOFIC_GRP(g) + IOFIC_MASK);
 }
 
+/* An aborted engine raises no error cause, so the state is checked too. */
+bool al_eth_udma_aborted(struct al_eth_adapter *adapter)
+{
+	u32 m2s = readl(adapter->udma + UDMA_M2S + UDMA_STATE);
+	u32 s2m = readl(adapter->udma + UDMA_S2M + UDMA_STATE);
+
+	return (m2s & UDMA_STATE_ABORT & ~(m2s << 1)) ||
+	       (s2m & UDMA_STATE_ABORT & ~(s2m << 1));
+}
+
 /* Clear the secondary causes until both read zero, so no edge is lost. */
 void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 {
@@ -562,14 +615,53 @@ void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 	readl(adapter->udma + IOFIC_MAIN + IOFIC_GRP(IOFIC_GRP_D) + IOFIC_CAUSE);
 }
 
+/* The 10G MAC's octet counters are 64 bit, all others 32. */
+static bool al_eth_mac_stat_wide(struct al_eth_adapter *adapter, int i)
+{
+	return adapter->advanced && (i == AL_MS_TX_OCTETS || i == AL_MS_RX_OCTETS);
+}
+
+static u64 al_eth_mac_stat_read(struct al_eth_adapter *adapter, int i)
+{
+	u16 off = al_eth_mac_stat_regs[i][adapter->advanced];
+	u32 hi, lo;
+
+	if (!off)
+		return 0;
+	if (!al_eth_mac_stat_wide(adapter, i))
+		return readl(adapter->mac + off);
+	do {
+		hi = readl(adapter->mac + off + 4);
+		lo = readl(adapter->mac + off);
+	} while (hi != readl(adapter->mac + off + 4));
+	return (u64)hi << 32 | lo;
+}
+
+/* The counters wrap and do not clear on read: add the change since last time. */
+void al_eth_mac_stats_update(struct al_eth_adapter *adapter, bool count)
+{
+	u64 v, delta;
+	int i;
+
+	for (i = 0; i < AL_MS_NUM; i++) {
+		v = al_eth_mac_stat_read(adapter, i);
+		delta = v - adapter->mac_last[i];
+		if (!al_eth_mac_stat_wide(adapter, i))
+			delta = (u32)delta;
+		if (count)
+			adapter->mac_stats[i] += delta;
+		adapter->mac_last[i] = v;
+	}
+}
+
 static void al_mac_table_write(struct al_eth_adapter *adapter, int idx,
 			       const u8 *a, const u8 *m, u32 ctrl)
 {
 	void __iomem *e = adapter->ec + EC_FWD_MAC(idx);
 
-	writel(a[2] << 24 | a[3] << 16 | a[4] << 8 | a[5], e + FWD_MAC_DATA_L);
+	writel((u32)a[2] << 24 | a[3] << 16 | a[4] << 8 | a[5], e + FWD_MAC_DATA_L);
 	writel(a[0] << 8 | a[1], e + FWD_MAC_DATA_H);
-	writel(m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], e + FWD_MAC_MASK_L);
+	writel((u32)m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], e + FWD_MAC_MASK_L);
 	writel(m[0] << 8 | m[1], e + FWD_MAC_MASK_H);
 	writel(ctrl, e + FWD_MAC_CTRL);
 }
@@ -616,16 +708,24 @@ static void al_mdio_unlock(struct al_eth_adapter *adapter)
 	udelay(2);
 }
 
-static int al_mdio_wait(struct al_eth_adapter *adapter)
+/* A frame is 64 MDC cycles; allow twice that, and at least 150 us. */
+static int al_mdio_idle(struct al_eth_adapter *adapter)
+{
+	u32 us = max(150U, 128000U / adapter->mdc_khz);
+	u32 v;
+
+	return readl_poll_timeout_atomic(adapter->mac + MAC_10G_MDIO_CFG, v,
+					 !(v & MDIO_BUSY), 1, us);
+}
+
+/* Wait for a command to start, or idle could be sampled before it latched. */
+static int al_mdio_done(struct al_eth_adapter *adapter)
 {
 	u32 v;
-	int ret;
 
-	ret = readl_poll_timeout_atomic(adapter->mac + MAC_10G_MDIO_CFG, v,
-					!(v & MDIO_BUSY), 1, 150);
-	if (ret)
-		return ret;
-	return v & MDIO_ERROR ? -EIO : 0;
+	readl_poll_timeout_atomic(adapter->mac + MAC_10G_MDIO_CFG, v,
+				  v & MDIO_BUSY, 1, 4);
+	return al_mdio_idle(adapter);
 }
 
 static int al_mdio_xfer(struct al_eth_adapter *adapter, bool c45, int addr,
@@ -639,7 +739,7 @@ static int al_mdio_xfer(struct al_eth_adapter *adapter, bool c45, int addr,
 	if (ret)
 		return ret;
 	al_rmw(mac + MAC_10G_MDIO_CFG, MDIO_CL45, c45 ? MDIO_CL45 : 0);
-	ret = al_mdio_wait(adapter);
+	ret = al_mdio_idle(adapter);
 	if (ret)
 		goto out;
 
@@ -647,7 +747,7 @@ static int al_mdio_xfer(struct al_eth_adapter *adapter, bool c45, int addr,
 		writew((devad & 0x1f) | (addr & 0x1f) << 5,
 		       mac + MAC_10G_MDIO_CMD);
 		writew(reg, mac + MAC_10G_MDIO_REGADDR);
-		ret = al_mdio_wait(adapter);
+		ret = al_mdio_done(adapter);
 		if (ret)
 			goto out;
 		if (read)
@@ -659,8 +759,12 @@ static int al_mdio_xfer(struct al_eth_adapter *adapter, bool c45, int addr,
 	}
 	if (!read)
 		writew(val, mac + MAC_10G_MDIO_DATA);
-	ret = al_mdio_wait(adapter);
-	if (!ret && read)
+	ret = al_mdio_done(adapter);
+	if (ret)
+		goto out;
+	if (readl(mac + MAC_10G_MDIO_CFG) & MDIO_ERROR)
+		ret = -EIO;
+	else if (read)
 		ret = readw(mac + MAC_10G_MDIO_DATA);
 out:
 	al_mdio_unlock(adapter);
