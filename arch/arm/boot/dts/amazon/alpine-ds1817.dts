@@ -448,6 +448,16 @@
 	};
 };
 
+/* Marvell 88SE9235 eSATA, Gen 2 x2; U-Boot trains both links */
+&pcie0 {
+	status = "okay";
+};
+
+/* Etron EJ168 USB 3, Gen 2 x1 */
+&pcie1 {
+	status = "okay";
+};
+
 &{/soc} {
 	/* U-Boot rewrites these by path; sbclk is 375 MHz on this board. */
 	clocks {
