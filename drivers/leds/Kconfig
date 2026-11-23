@@ -612,6 +612,17 @@ config LEDS_QNAP_MCU
 	  This driver can also be built as a module. If so, the module
 	  will be called qnap-mcu-leds.
 
+config LEDS_SYNOLOGY_MCU
+	tristate "LED support for the Synology board microcontroller"
+	depends on LEDS_CLASS
+	depends on MFD_SYNOLOGY_MCU
+	help
+	  This option enables the power and status LEDs driven by the
+	  board microcontroller of Synology NAS devices such as the DS1817.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called leds-synology-mcu.
+
 config LEDS_WM831X_STATUS
 	tristate "LED support for status LEDs on WM831x PMICs"
 	depends on LEDS_CLASS
