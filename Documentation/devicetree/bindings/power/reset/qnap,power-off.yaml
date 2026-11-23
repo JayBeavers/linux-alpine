@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/reset/qnap,power-off.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: QNAP and Synology NAS microcontroller power-off
+
+maintainers:
+  - TBD <tbd@example.org>
+
+description:
+  QNAP and Synology NAS boards have a microcontroller that controls the main
+  power supply, connected to one of the SoC's 16550-style UARTs. The SoC turns
+  the power off by sending it one character, 'A' at 19200 baud on QNAP boards
+  and '1' at 9600 baud on Synology boards.
+
+properties:
+  compatible:
+    enum:
+      - qnap,power-off
+      - synology,power-off
+
+  reg:
+    maxItems: 1
+    description: Register set of the UART the microcontroller is connected to.
+
+  clocks:
+    maxItems: 1
+    description: The UART's input clock.
+
+required:
+  - compatible
+  - reg
+  - clocks
+
+additionalProperties: false
+
+examples:
+  - |
+    power-off@12100 {
+        compatible = "qnap,power-off";
+        reg = <0x12100 0x100>;
+        clocks = <&gate_clk 7>;
+    };
