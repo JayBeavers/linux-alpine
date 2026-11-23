@@ -4,3 +4,4 @@
 #
 
 obj-$(CONFIG_ENA_ETHERNET) += ena/
+obj-$(CONFIG_AL_ETH) += al_eth/
