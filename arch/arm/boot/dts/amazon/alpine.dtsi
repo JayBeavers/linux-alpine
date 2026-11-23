@@ -162,6 +162,30 @@
 
 			bus-range = <0x00 0x00>;
 			msi-parent = <&msix>;
+
+			eth0: ethernet@0,0 {
+				compatible = "pci1c36,2";
+				reg = <0x0000 0 0 0 0>;
+				status = "disabled";
+			};
+
+			eth1: ethernet@1,0 {
+				compatible = "pci1c36,1";
+				reg = <0x0800 0 0 0 0>;
+				status = "disabled";
+			};
+
+			eth2: ethernet@2,0 {
+				compatible = "pci1c36,2";
+				reg = <0x1000 0 0 0 0>;
+				status = "disabled";
+			};
+
+			eth3: ethernet@3,0 {
+				compatible = "pci1c36,1";
+				reg = <0x1800 0 0 0 0>;
+				status = "disabled";
+			};
 		};
 
 		msix: msix@fbe00000 {

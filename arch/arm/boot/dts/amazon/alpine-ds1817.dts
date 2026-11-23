@@ -38,6 +38,57 @@
 	};
 };
 
+/* LAN 1 */
+&eth0 {
+	phy-handle = <&phy3>;
+	phy-connection-type = "10gbase-r";
+	status = "okay";
+};
+
+/* LAN 3; its MDIO master drives the bus all four PHYs share. */
+&eth1 {
+	phy-handle = <&phy1>;
+	phy-connection-type = "rgmii-id";
+	status = "okay";
+
+	mdio {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		phy1: ethernet-phy@1 {
+			reg = <1>;
+		};
+
+		phy2: ethernet-phy@2 {
+			reg = <2>;
+		};
+
+		phy3: ethernet-phy@3 {
+			compatible = "ethernet-phy-ieee802.3-c45";
+			reg = <3>;
+		};
+
+		phy4: ethernet-phy@4 {
+			compatible = "ethernet-phy-ieee802.3-c45";
+			reg = <4>;
+		};
+	};
+};
+
+/* LAN 2 */
+&eth2 {
+	phy-handle = <&phy4>;
+	phy-connection-type = "10gbase-r";
+	status = "okay";
+};
+
+/* LAN 4 */
+&eth3 {
+	phy-handle = <&phy2>;
+	phy-connection-type = "rgmii-id";
+	status = "okay";
+};
+
 &{/soc} {
 	/* U-Boot rewrites these by path; sbclk is 375 MHz on this board. */
 	clocks {
