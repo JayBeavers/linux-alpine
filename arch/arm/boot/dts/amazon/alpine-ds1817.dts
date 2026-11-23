@@ -498,4 +498,11 @@
 		clocks = <&sbclk>, <&sbclk>;
 		clock-names = "wdog_clk", "apb_pclk";
 	};
+
+	/* The board MCU on uart1 cuts the power on '1' at 9600 baud. */
+	power-off@fd884000 {
+		compatible = "synology,power-off";
+		reg = <0x0 0xfd884000 0x0 0x1000>;
+		clocks = <&sbclk>;
+	};
 };
