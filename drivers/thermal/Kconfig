@@ -398,6 +398,18 @@ config DB8500_THERMAL
 	  created. Cooling devices can be bound to the trip points to cool this
 	  thermal zone if trip points reached.
 
+config ALPINE_THERMAL
+	tristate "Annapurna Labs Alpine SoC thermal sensor"
+	depends on ARCH_ALPINE || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on OF
+	help
+	  Enable this option to support the on-die temperature sensor of
+	  the Annapurna Labs Alpine (V1) SoC. The driver powers the sensor
+	  up, keeps it converting continuously and reports its reading to
+	  the thermal framework, so that device tree thermal zones and
+	  their critical trips can act on the SoC temperature.
+
 config ARMADA_THERMAL
 	tristate "Marvell EBU Armada SoCs thermal management"
 	depends on ARCH_MVEBU || COMPILE_TEST
