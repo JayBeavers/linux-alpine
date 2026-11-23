@@ -39,7 +39,7 @@
 		};
 	};
 
-	/* Fans are on the MCU behind ttyS1, so there is no in-kernel cooling. */
+	/* DSM's SoC fan steps: 20 % below 65 C, 70 % from 65 C, 99 % from 85 C. */
 	thermal-zones {
 		soc-thermal {
 			polling-delay-passive = <0>;
@@ -47,10 +47,34 @@
 			thermal-sensors = <&thermal>;
 
 			trips {
+				soc_fan_mid: soc-fan-mid {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
+				soc_fan_full: soc-fan-full {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "active";
+				};
+
 				soc-crit {
 					temperature = <95000>;
 					hysteresis = <0>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map-fan-mid {
+					trip = <&soc_fan_mid>;
+					cooling-device = <&mcu_fan 1 1>;
+				};
+
+				map-fan-full {
+					trip = <&soc_fan_full>;
+					cooling-device = <&mcu_fan 2 2>;
 				};
 			};
 		};
@@ -458,6 +482,19 @@
 	status = "okay";
 };
 
+&uart1 {
+	/* Board microcontroller: power, fans, power and status LEDs, buttons */
+	mcu {
+		compatible = "synology,ds1817-mcu";
+		current-speed = <9600>;
+
+		mcu_fan: fan-0 {
+			#cooling-cells = <2>;
+			cooling-levels = <20 70 99>;
+		};
+	};
+};
+
 &{/soc} {
 	/* U-Boot rewrites these by path; sbclk is 375 MHz on this board. */
 	clocks {
@@ -497,12 +534,5 @@
 		interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
 		clocks = <&sbclk>, <&sbclk>;
 		clock-names = "wdog_clk", "apb_pclk";
-	};
-
-	/* The board MCU on uart1 cuts the power on '1' at 9600 baud. */
-	power-off@fd884000 {
-		compatible = "synology,power-off";
-		reg = <0x0 0xfd884000 0x0 0x1000>;
-		clocks = <&sbclk>;
 	};
 };
