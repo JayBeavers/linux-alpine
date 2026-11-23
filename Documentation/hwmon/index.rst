@@ -238,6 +238,7 @@ Hardware Monitoring Kernel Drivers
    stpddc60
    surface_fan
    sy7636a-hwmon
+   synology-mcu-hwmon
    tc654
    tc74
    thmc50
