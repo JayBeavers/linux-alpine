@@ -5,6 +5,8 @@
  */
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
 #include "alpine.dtsi"
 
 / {
@@ -53,12 +55,191 @@
 			};
 		};
 	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-disk1-present {
+			gpios = <&gpio3 5 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <1>;
+		};
+
+		led-disk1-fault {
+			gpios = <&gpio4 6 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <1>;
+		};
+
+		led-disk1-activity {
+			gpios = <&gpio1 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <1>;
+		};
+
+		led-disk2-present {
+			gpios = <&gpio3 7 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <2>;
+		};
+
+		led-disk2-fault {
+			gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <2>;
+		};
+
+		led-disk2-activity {
+			gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <2>;
+		};
+
+		led-disk3-present {
+			gpios = <&gpio4 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <3>;
+		};
+
+		led-disk3-fault {
+			gpios = <&gpio5 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <3>;
+		};
+
+		led-disk3-activity {
+			gpios = <&gpio2 6 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <3>;
+		};
+
+		led-disk4-present {
+			gpios = <&gpio4 1 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <4>;
+		};
+
+		led-disk4-fault {
+			gpios = <&gpio5 1 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <4>;
+		};
+
+		led-disk4-activity {
+			gpios = <&gpio2 7 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <4>;
+		};
+
+		led-disk5-present {
+			gpios = <&gpio4 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <5>;
+		};
+
+		led-disk5-fault {
+			gpios = <&gpio5 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <5>;
+		};
+
+		led-disk5-activity {
+			gpios = <&gpio3 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <5>;
+		};
+
+		led-disk6-present {
+			gpios = <&gpio4 3 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <6>;
+		};
+
+		led-disk6-fault {
+			gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <6>;
+		};
+
+		led-disk6-activity {
+			gpios = <&gpio3 1 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <6>;
+		};
+
+		led-disk7-present {
+			gpios = <&gpio4 4 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <7>;
+		};
+
+		led-disk7-fault {
+			gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <7>;
+		};
+
+		led-disk7-activity {
+			gpios = <&gpio3 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <7>;
+		};
+
+		led-disk8-present {
+			gpios = <&gpio4 5 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK;
+			function-enumerator = <8>;
+		};
+
+		led-disk8-fault {
+			gpios = <&gpio0 4 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_DISK_ERR;
+			function-enumerator = <8>;
+		};
+
+		led-disk8-activity {
+			gpios = <&gpio3 3 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			function-enumerator = <8>;
+		};
+
+		led-alert {
+			gpios = <&gpio2 2 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_ALARM;
+		};
+	};
 };
 
 /* LAN 1 */
 &eth0 {
 	phy-handle = <&phy3>;
 	phy-connection-type = "10gbase-r";
+	nvmem-cells = <&mac_lan1>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
 };
 
@@ -66,6 +247,8 @@
 &eth1 {
 	phy-handle = <&phy1>;
 	phy-connection-type = "rgmii-id";
+	nvmem-cells = <&mac_lan3>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
 
 	mdio {
@@ -96,6 +279,8 @@
 &eth2 {
 	phy-handle = <&phy4>;
 	phy-connection-type = "10gbase-r";
+	nvmem-cells = <&mac_lan2>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
 };
 
@@ -103,7 +288,164 @@
 &eth3 {
 	phy-handle = <&phy2>;
 	phy-connection-type = "rgmii-id";
+	nvmem-cells = <&mac_lan4>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
+};
+
+/* Line names follow DSM's GPIO numbering, eight lines per block. */
+&gpio0 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "fan1-running", "fan2-running", "hdd6-fault",
+			  "hdd7-fault", "hdd8-fault", "disk-led-enable-n", "", "";
+	status = "okay";
+
+	disk-led-enable-hog {
+		gpio-hog;
+		gpios = <5 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "disk-led-enable-n";
+	};
+};
+
+&gpio1 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "", "", "hdd1-activity", "hdd2-activity",
+			  "", "", "", "";
+	status = "okay";
+};
+
+&gpio2 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "", "", "alert-led", "", "", "",
+			  "hdd3-activity", "hdd4-activity";
+	status = "okay";
+};
+
+&gpio3 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "hdd5-activity", "hdd6-activity", "hdd7-activity",
+			  "hdd8-activity", "", "hdd1-present", "", "hdd2-present";
+	status = "okay";
+};
+
+&gpio4 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "hdd3-present", "hdd4-present", "hdd5-present",
+			  "hdd6-present", "hdd7-present", "hdd8-present",
+			  "hdd1-fault", "hdd2-fault";
+	status = "okay";
+};
+
+&gpio5 {
+	clocks = <&sbclk>;
+	clock-names = "apb_pclk";
+	gpio-line-names = "hdd3-fault", "hdd4-fault", "hdd5-fault", "vtt-off",
+			  "", "", "", "";
+	status = "okay";
+
+	/* U-Boot holds it low; high is never safe. */
+	vtt-off-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "vtt-off";
+	};
+};
+
+&i2c0 {
+	clocks = <&sbclk>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/* INT1 carries DSM's power-on alarm; the driver's alarm uses INT2. */
+	rtc@30 {
+		compatible = "sii,s35390a";
+		reg = <0x30>;
+	};
+};
+
+&spi0 {
+	clocks = <&sbclk>;
+	num-cs = <4>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		/* DSM's RedBoot FIS layout; read-only until the flash is deliberately rewritten. */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "RedBoot";
+				reg = <0x0 0x90000>;
+				read-only;
+			};
+
+			partition@90000 {
+				label = "zImage";
+				reg = <0x90000 0x2e0000>;
+				read-only;
+			};
+
+			partition@370000 {
+				label = "rd.gz";
+				reg = <0x370000 0x460000>;
+				read-only;
+			};
+
+			partition@7d0000 {
+				label = "vendor";
+				reg = <0x7d0000 0x10000>;
+				read-only;
+
+				/* Four MACs, each followed by an 8-bit sum, in DSM's eth0..3 (LAN 1..4) order. */
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					mac_lan1: mac-address@0 {
+						reg = <0x0 0x6>;
+					};
+
+					mac_lan2: mac-address@7 {
+						reg = <0x7 0x6>;
+					};
+
+					mac_lan3: mac-address@e {
+						reg = <0xe 0x6>;
+					};
+
+					mac_lan4: mac-address@15 {
+						reg = <0x15 0x6>;
+					};
+				};
+			};
+
+			partition@7e0000 {
+				label = "RedBoot Config";
+				reg = <0x7e0000 0x10000>;
+				read-only;
+			};
+
+			partition@7f0000 {
+				label = "FIS directory";
+				reg = <0x7f0000 0x10000>;
+				read-only;
+			};
+		};
+	};
 };
 
 &{/soc} {
