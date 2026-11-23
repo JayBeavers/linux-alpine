@@ -88,9 +88,11 @@ const struct pci_ecam_ops al_pcie_ops = {
 
 #ifdef CONFIG_PCIE_AL
 
+#include <linux/of.h>
 #include <linux/of_pci.h>
 #include "pcie-designware.h"
 
+#define AL_PCIE_REV_ID_1	1
 #define AL_PCIE_REV_ID_2	2
 #define AL_PCIE_REV_ID_3	3
 #define AL_PCIE_REV_ID_4	4
@@ -184,6 +186,7 @@ static int al_pcie_rev_id_get(struct al_pcie *pcie, unsigned int *rev_id)
 static int al_pcie_reg_offsets_set(struct al_pcie *pcie)
 {
 	switch (pcie->controller_rev_id) {
+	case AL_PCIE_REV_ID_1:
 	case AL_PCIE_REV_ID_2:
 		pcie->reg_offsets.ob_ctrl = OB_CTRL_REV1_2_OFFSET;
 		break;
@@ -305,9 +308,12 @@ static int al_pcie_host_init(struct dw_pcie_rp *pp)
 
 	pp->bridge->child_ops = &al_child_pci_ops;
 
-	rc = al_pcie_rev_id_get(pcie, &pcie->controller_rev_id);
-	if (rc)
-		return rc;
+	/* Alpine V1 has no device ID register; its revision comes from DT */
+	if (!pcie->controller_rev_id) {
+		rc = al_pcie_rev_id_get(pcie, &pcie->controller_rev_id);
+		if (rc)
+			return rc;
+	}
 
 	rc = al_pcie_reg_offsets_set(pcie);
 	if (rc)
@@ -345,6 +351,7 @@ static int al_pcie_probe(struct platform_device *pdev)
 
 	al_pcie->pci = pci;
 	al_pcie->dev = dev;
+	al_pcie->controller_rev_id = (uintptr_t)of_device_get_match_data(dev);
 
 	ecam_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "config");
 	if (!ecam_res) {
@@ -371,6 +378,9 @@ static int al_pcie_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id al_pcie_of_match[] = {
+	{ .compatible = "amazon,al-alpine-v1-pcie",
+	  .data = (void *)AL_PCIE_REV_ID_1,
+	},
 	{ .compatible = "amazon,al-alpine-v2-pcie",
 	},
 	{ .compatible = "amazon,al-alpine-v3-pcie",

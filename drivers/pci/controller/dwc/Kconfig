@@ -28,7 +28,7 @@ config PCIE_DW_EP
 
 config PCIE_AL
 	bool "Amazon Annapurna Labs PCIe controller"
-	depends on OF && (ARM64 || COMPILE_TEST)
+	depends on OF && (ARM64 || ARCH_ALPINE || COMPILE_TEST)
 	depends on PCI_MSI
 	select PCIE_DW_HOST
 	select PCI_ECAM
