@@ -288,6 +288,64 @@
 			};
 		};
 
+		/* External PCIe Controller 0 */
+		pcie0: pcie@fb600000 {
+			compatible = "amazon,al-alpine-v1-pcie";
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			/* 1 MiB, so every bus number goes through CFG_TARGET_BUS */
+			reg = <0x0 0xfb600000 0x0 0x100000>,
+			      <0x0 0xfd800000 0x0 0x2000>,
+			      <0x0 0xfd802000 0x0 0x2000>;
+			reg-names = "config", "controller", "dbi";
+			bus-range = <0x00 0xff>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &gic GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>;
+			ranges = <0x02000000 0x0 0xe0010000 0x0 0xe0010000 0x0 0x7ff0000>;
+			msi-parent = <&msix>;
+			status = "disabled";
+		};
+
+		/* External PCIe Controller 1 */
+		pcie1: pcie@fb800000 {
+			compatible = "amazon,al-alpine-v1-pcie";
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			reg = <0x0 0xfb800000 0x0 0x100000>,
+			      <0x0 0xfd820000 0x0 0x2000>,
+			      <0x0 0xfd822000 0x0 0x2000>;
+			reg-names = "config", "controller", "dbi";
+			bus-range = <0x00 0xff>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &gic GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+			ranges = <0x02000000 0x0 0xe8010000 0x0 0xe8010000 0x0 0x3ff0000>;
+			msi-parent = <&msix>;
+			status = "disabled";
+		};
+
+		/* External PCIe Controller 2 */
+		pcie2: pcie@fba00000 {
+			compatible = "amazon,al-alpine-v1-pcie";
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			#interrupt-cells = <1>;
+			reg = <0x0 0xfba00000 0x0 0x100000>,
+			      <0x0 0xfd840000 0x0 0x2000>,
+			      <0x0 0xfd842000 0x0 0x2000>;
+			reg-names = "config", "controller", "dbi";
+			bus-range = <0x00 0xff>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &gic GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+			ranges = <0x02000000 0x0 0xec010000 0x0 0xec010000 0x0 0x3ff0000>;
+			msi-parent = <&msix>;
+			status = "disabled";
+		};
+
 		msix: msix@fbe00000 {
 			compatible = "al,alpine-msix";
 			reg = <0x0 0xfbe00000 0x0 0x100000>;
