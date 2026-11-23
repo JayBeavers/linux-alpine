@@ -2519,6 +2519,20 @@ config MFD_QNAP_MCU
 	  This driver implements the base serial protocol to talk to the
 	  device and provides functions for the other parts to hook into.
 
+config MFD_SYNOLOGY_MCU
+	tristate "Synology board microcontroller core driver"
+	depends on SERIAL_DEV_BUS
+	select MFD_CORE
+	help
+	  Select this to support the board microcontroller of Synology NAS
+	  devices such as the DS1817, which sits on a UART and switches the
+	  main power, drives the fans, LEDs and buzzer, and reports the
+	  power and reset buttons.
+
+	  This driver sends the MCU's commands, receives its events and
+	  powers the system off; the fan, LED and input parts have their
+	  own drivers.
+
 config MFD_RSMU_I2C
 	tristate "Renesas Synchronization Management Unit with I2C"
 	depends on I2C && OF
