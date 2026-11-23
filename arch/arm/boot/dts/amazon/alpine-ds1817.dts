@@ -36,6 +36,23 @@
 			reg = <0x0 0x0 0x0 0x100000>;
 		};
 	};
+
+	/* Fans are on the MCU behind ttyS1, so there is no in-kernel cooling. */
+	thermal-zones {
+		soc-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <1000>;
+			thermal-sensors = <&thermal>;
+
+			trips {
+				soc-crit {
+					temperature = <95000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+	};
 };
 
 /* LAN 1 */
