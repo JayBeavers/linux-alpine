@@ -953,6 +953,17 @@ config INPUT_QNAP_MCU
 	  To compile this driver as a module, choose M here: the
 	  module will be called qnap-mcu-input.
 
+config INPUT_SYNOLOGY_MCU
+	tristate "Input support for the Synology board microcontroller"
+	depends on MFD_SYNOLOGY_MCU
+	help
+	  This option enables the power and reset buttons and the buzzer
+	  of the board microcontroller in Synology NAS devices such as the
+	  DS1817.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synology-mcu-input.
+
 config INPUT_RAVE_SP_PWRBUTTON
 	tristate "RAVE SP Power button Driver"
 	depends on RAVE_SP_CORE
