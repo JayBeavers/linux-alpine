@@ -807,6 +807,12 @@ static void ahci_pci_save_initial_config(struct pci_dev *pdev,
 			  "Disabling your PATA port. Use the boot option 'ahci.marvell_enable=0' to avoid this.\n");
 	}
 
+	/* Alpine's AHCI 1.3 controllers read PI as 0 unless firmware set it. */
+	if (pdev->vendor == PCI_VENDOR_ID_AMAZON_ANNAPURNA_LABS &&
+	    pdev->device == 0x0031 && !readl(hpriv->mmio + HOST_PORTS_IMPL))
+		hpriv->saved_port_map =
+			GENMASK(ahci_nr_ports(readl(hpriv->mmio + HOST_CAP)) - 1, 0);
+
 	/* Handle port map masks passed as module parameter. */
 	hpriv->mask_port_map =
 		ahci_get_port_mask(&pdev->dev, ahci_mask_port_map);
