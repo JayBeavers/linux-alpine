@@ -21,6 +21,7 @@
 #include <linux/of_irq.h>
 #include <linux/of_pci.h>
 #include <linux/pci.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 
 #include <asm/irq.h>
@@ -190,8 +191,9 @@ static int alpine_msix_init_domains(struct alpine_msix_data *priv, struct device
 	return 0;
 }
 
-static int alpine_msix_init(struct device_node *node, struct device_node *parent)
+static int alpine_msix_probe(struct platform_device *pdev, struct device_node *parent)
 {
+	struct device_node *node = pdev->dev.of_node;
 	struct alpine_msix_data *priv __free(kfree) = kzalloc(sizeof(*priv), GFP_KERNEL);
 	struct resource res;
 	int ret;
@@ -243,4 +245,6 @@ static int alpine_msix_init(struct device_node *node, struct device_node *parent
 	retain_and_null_ptr(msi_map);
 	return 0;
 }
-IRQCHIP_DECLARE(alpine_msix, "al,alpine-msix", alpine_msix_init);
+IRQCHIP_PLATFORM_DRIVER_BEGIN(alpine_msix)
+IRQCHIP_MATCH("al,alpine-msix", alpine_msix_probe)
+IRQCHIP_PLATFORM_DRIVER_END(alpine_msix)
