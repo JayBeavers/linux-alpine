@@ -404,7 +404,7 @@
 		reg = <0>;
 		spi-max-frequency = <25000000>;
 
-		/* DSM's RedBoot FIS layout; read-only until the flash is deliberately rewritten. */
+		/* DSM's RedBoot FIS layout; only the kernel, ramdisk and U-Boot environment slots are writable. */
 		partitions {
 			compatible = "fixed-partitions";
 			#address-cells = <1>;
@@ -419,13 +419,11 @@
 			partition@90000 {
 				label = "zImage";
 				reg = <0x90000 0x2e0000>;
-				read-only;
 			};
 
 			partition@370000 {
 				label = "rd.gz";
 				reg = <0x370000 0x460000>;
-				read-only;
 			};
 
 			partition@7d0000 {
@@ -460,7 +458,6 @@
 			partition@7e0000 {
 				label = "RedBoot Config";
 				reg = <0x7e0000 0x10000>;
-				read-only;
 			};
 
 			partition@7f0000 {
