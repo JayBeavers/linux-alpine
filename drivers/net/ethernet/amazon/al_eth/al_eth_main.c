@@ -260,7 +260,8 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 	flags = DESC_FIRST | DESC_INT_EN;
 	if (l4) {
 		ctrl = al_eth_tx_meta(ring, skb, l4);
-		flags = 0;
+		/* The M2S raises no completion interrupt for INT_EN on a meta descriptor. */
+		flags = DESC_INT_EN;
 	}
 	for (i = -1; i < nfrags; i++) {
 		if (i < 0) {
