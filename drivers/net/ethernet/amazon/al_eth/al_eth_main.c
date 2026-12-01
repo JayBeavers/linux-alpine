@@ -494,6 +494,20 @@ drop_rest:
 	return flags & DESC_LAST;
 }
 
+/* TX completion interrupts can be lost, so RX work also reaps the TX rings. */
+static void al_eth_kick_tx(struct al_eth_adapter *adapter)
+{
+	int q;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *tx = &adapter->tx_ring[q];
+
+		if (READ_ONCE(tx->next_to_use) != READ_ONCE(tx->next_to_clean) &&
+		    !napi_is_scheduled(&tx->napi))
+			napi_schedule(&tx->napi);
+	}
+}
+
 static int al_eth_rx_poll(struct napi_struct *napi, int budget)
 {
 	struct al_eth_ring *ring = container_of(napi, struct al_eth_ring, napi);
@@ -531,6 +545,8 @@ static int al_eth_rx_poll(struct napi_struct *napi, int budget)
 			done++;
 	}
 	al_eth_ring_stat_add(ring, pkts, bytes);
+	if (done)
+		al_eth_kick_tx(ring->adapter);
 
 	/* An empty ring raises no interrupt: the service task refills it. */
 	if (al_eth_rx_refill(ring, GFP_ATOMIC | __GFP_NOWARN) &&
