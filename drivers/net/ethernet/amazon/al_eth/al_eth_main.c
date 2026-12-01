@@ -28,7 +28,6 @@
 #define AL_ETH_TX_WAKE_THRESH	(AL_ETH_MAX_TX_DESCS * 2)
 #define AL_ETH_RESET_INTERVAL	(10 * HZ)
 #define AL_ETH_SERVICE_INTERVAL	HZ
-#define AL_ETH_TX_TIMER_NS	NSEC_PER_MSEC
 #define AL_ETH_UC_FIRST		1
 #define AL_ETH_UC_LAST		28
 #define AL_ETH_MC_IDX		29
@@ -212,21 +211,6 @@ static u32 al_eth_tx_meta(struct al_eth_ring *ring, struct sk_buff *skb, u32 l4)
 	return ctrl;
 }
 
-static void al_eth_tx_timer_arm(struct al_eth_ring *ring)
-{
-	if (!hrtimer_is_queued(&ring->tx_timer))
-		hrtimer_start(&ring->tx_timer, ns_to_ktime(AL_ETH_TX_TIMER_NS),
-			      HRTIMER_MODE_REL);
-}
-
-static enum hrtimer_restart al_eth_tx_timer(struct hrtimer *t)
-{
-	struct al_eth_ring *ring = container_of(t, struct al_eth_ring, tx_timer);
-
-	napi_schedule(&ring->napi);
-	return HRTIMER_NORESTART;
-}
-
 static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct al_eth_adapter *adapter = netdev_priv(dev);
@@ -308,7 +292,6 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 
 	/* writel orders the descriptor writes before the doorbell. */
 	writel(ndescs, ring->regs + Q_DRTP_INC);
-	al_eth_tx_timer_arm(ring);
 
 	netif_txq_maybe_stop(txq, al_eth_tx_free(ring), AL_ETH_MAX_TX_DESCS,
 			     AL_ETH_TX_WAKE_THRESH);
@@ -386,11 +369,8 @@ static int al_eth_tx_poll(struct napi_struct *napi, int budget)
 	/* The rest of a packet completes without another interrupt. */
 	if (al_eth_tx_clean(ring, budget))
 		return budget;
-	if (budget && napi_complete_done(napi, 0)) {
+	if (budget && napi_complete_done(napi, 0))
 		al_eth_unmask(ring, IOFIC_GRP_C);
-		if (READ_ONCE(ring->next_to_use) != ring->next_to_clean)
-			al_eth_tx_timer_arm(ring);
-	}
 	return 0;
 }
 
@@ -960,8 +940,6 @@ static void al_eth_down(struct al_eth_adapter *adapter)
 	phylink_stop(adapter->phylink);
 	netif_tx_disable(adapter->netdev);
 	al_eth_napi_enable(adapter, false);
-	for (q = 0; q < AL_ETH_NUM_QUEUES; q++)
-		hrtimer_cancel(&adapter->tx_ring[q].tx_timer);
 	al_eth_irq_mask_all(adapter);
 	synchronize_irq(pci_irq_vector(pdev, AL_ETH_MSIX_MGMT));
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
@@ -1480,8 +1458,6 @@ static void al_eth_rings_init(struct al_eth_adapter *adapter)
 		tx->regs = adapter->udma + UDMA_M2S + UDMA_Q(q);
 		u64_stats_init(&tx->stats.syncp);
 		netif_napi_add_tx(dev, &tx->napi, al_eth_tx_poll);
-		hrtimer_setup(&tx->tx_timer, al_eth_tx_timer, CLOCK_MONOTONIC,
-			      HRTIMER_MODE_REL);
 		rx->adapter = adapter;
 		rx->qid = q;
 		rx->regs = adapter->udma + UDMA_S2M + UDMA_Q(q);

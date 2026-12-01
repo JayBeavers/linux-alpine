@@ -2,7 +2,6 @@
 #ifndef AL_ETH_H
 #define AL_ETH_H
 
-#include <linux/hrtimer.h>
 #include <linux/netdevice.h>
 #include <linux/phylink.h>
 #include <linux/spinlock.h>
@@ -56,7 +55,6 @@ struct al_eth_ring_stats {
 struct al_eth_ring {
 	struct al_eth_adapter *adapter;
 	struct napi_struct napi;
-	struct hrtimer tx_timer;	/* polls TX if its interrupt is lost */
 	void __iomem *regs;		/* queue registers */
 	struct al_eth_desc *desc;
 	dma_addr_t desc_dma;
