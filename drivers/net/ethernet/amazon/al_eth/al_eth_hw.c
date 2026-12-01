@@ -459,15 +459,14 @@ void al_eth_mac_link_up(struct al_eth_adapter *adapter, int speed, int duplex,
 	al_eth_pause_config(adapter, tx_pause, rx_pause);
 }
 
+/* An RX queue keeps prefetched buffers until its reset, so it only waits for BUSY. */
 static void al_eth_queue_reset(struct al_eth_adapter *adapter, void __iomem *q,
-			       u32 sw_ctrl)
+			       u32 sw_ctrl, u32 idle)
 {
 	u32 v;
 
 	al_rmw(q + Q_CFG, Q_CFG_EN_PREF | Q_CFG_EN_STREAM, 0);
-	if (readl_poll_timeout(q + Q_STATUS, v,
-			       !(v & (Q_STATUS_PREFETCH | Q_STATUS_BUSY)),
-			       10, 10000) ||
+	if (readl_poll_timeout(q + Q_STATUS, v, !(v & idle), 10, 10000) ||
 	    readl_poll_timeout(q + Q_DCP, v,
 			       !((v ^ readl(q + Q_CRHP)) & Q_PTR_OFFSET),
 			       10, 10000))
@@ -499,9 +498,10 @@ void al_eth_hw_stop(struct al_eth_adapter *adapter)
 
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
 		al_eth_queue_reset(adapter, adapter->tx_ring[q].regs,
-				   M2S_Q_SW_CTRL);
+				   M2S_Q_SW_CTRL,
+				   Q_STATUS_PREFETCH | Q_STATUS_BUSY);
 		al_eth_queue_reset(adapter, adapter->rx_ring[q].regs,
-				   S2M_Q_SW_CTRL);
+				   S2M_Q_SW_CTRL, Q_STATUS_BUSY);
 	}
 	al_eth_udma_set_state(adapter, UDMA_M2S, UDMA_CHANGE_DIS);
 	al_eth_udma_set_state(adapter, UDMA_S2M, UDMA_CHANGE_DIS);
