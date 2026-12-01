@@ -253,6 +253,7 @@
 
 		led-alert {
 			gpios = <&gpio2 2 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_ORANGE>;
 			function = LED_FUNCTION_ALARM;
 		};
 	};
