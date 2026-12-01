@@ -29,6 +29,8 @@
 #define UDMA_DESC_PREF_CFG_3		0x308
 #define  PREF_MIN_BURST_ABOVE		GENMASK(7, 4)
 #define  PREF_THR			GENMASK(15, 8)
+#define M2S_DWRR_CFG_SCHED		0x340
+#define  M2S_DWRR_EN			BIT(0)
 
 #define S2M_DESC_WR_CFG_1		0x120
 #define  S2M_MAX_AXI_BEATS		GENMASK(7, 0)
@@ -60,6 +62,8 @@
 #define Q_CRHP				0x4c
 #define  Q_PTR_OFFSET			GENMASK(23, 0)
 #define M2S_Q_RLIMIT_MASK		0x74
+#define M2S_Q_DWRR_CFG_3		0x88
+#define  M2S_Q_DWRR_WEIGHT		GENMASK(7, 0)
 #define  M2S_RLIMIT_INTERNAL_PAUSE_DMB	BIT(2)
 #define M2S_Q_COMP_CFG			0xa0
 #define M2S_Q_SW_CTRL			0xb0

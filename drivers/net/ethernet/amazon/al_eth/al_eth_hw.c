@@ -261,6 +261,9 @@ static int al_eth_udma_init(struct al_eth_adapter *adapter)
 	al_rmw(s2m + S2M_STREAM_CFG, S2M_STREAM_DISABLE | S2M_STREAM_FLUSH |
 	       S2M_STREAM_STOP_PREFETCH, 0);
 
+	/* Round robin takes one packet per ring, so a ring of 64 KB TSO bursts
+	 * holds a ring of ACKs to its own packet rate; weigh rings by bytes. */
+	al_rmw(m2s + M2S_DWRR_CFG_SCHED, 0, M2S_DWRR_EN);
 	al_rmw(m2s + M2S_DESC_PREF_CFG_2, M2S_MAX_DESC_PER_PKT,
 	       FIELD_PREP(M2S_MAX_DESC_PER_PKT, AL_ETH_MAX_TX_DESCS));
 	al_rmw(m2s + UDMA_DESC_PREF_CFG_3, PREF_THR | PREF_MIN_BURST_ABOVE,
@@ -518,6 +521,8 @@ static void al_eth_queue_base(struct al_eth_ring *ring)
 void al_eth_tx_queue_init(struct al_eth_ring *ring)
 {
 	al_rmw(ring->regs + M2S_Q_RLIMIT_MASK, M2S_RLIMIT_INTERNAL_PAUSE_DMB, 0);
+	al_rmw(ring->regs + M2S_Q_DWRR_CFG_3, M2S_Q_DWRR_WEIGHT,
+	       FIELD_PREP(M2S_Q_DWRR_WEIGHT, 1));
 	al_eth_queue_base(ring);
 	/* No completion ring: completions are read from the head pointer. */
 	al_rmw(ring->regs + M2S_Q_COMP_CFG, Q_COMP_EN_RING_UPDATE,
