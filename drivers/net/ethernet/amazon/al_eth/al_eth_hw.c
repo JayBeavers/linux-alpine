@@ -597,7 +597,8 @@ bool al_eth_udma_aborted(struct al_eth_adapter *adapter)
 	       (s2m & UDMA_STATE_ABORT & ~(s2m << 1));
 }
 
-/* Clear the secondary causes until both read zero, so no edge is lost. */
+/* Clear the secondary causes until both read zero, so no edge is lost.
+ * Masked causes latch too, so they are left out. */
 void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 {
 	void __iomem *tx = adapter->udma + IOFIC_M2S_ERR + IOFIC_CAUSE;
@@ -608,8 +609,8 @@ void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 	*m2s = 0;
 	*s2m = 0;
 	for (i = 0; i < 4; i++) {
-		t = readl(tx);
-		r = readl(rx);
+		t = readl(tx) & ~M2S_ERR_IGNORED;
+		r = readl(rx) & ~S2M_ERR_IGNORED;
 		if (!t && !r)
 			break;
 		writel(~t, tx);
