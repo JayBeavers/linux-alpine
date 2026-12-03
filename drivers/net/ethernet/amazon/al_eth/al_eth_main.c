@@ -8,12 +8,16 @@
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
 #include <linux/interrupt.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include <linux/pci.h>
 #include <linux/rtnetlink.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
 #include <net/netdev_queues.h>
 #include <net/page_pool/helpers.h>
 #include "al_eth.h"
@@ -113,6 +117,75 @@ static void al_eth_schedule_reset(struct al_eth_adapter *adapter)
 		WRITE_ONCE(adapter->reset_pending, true);
 }
 
+/* The L4 protocol index to offload for, or 0 to checksum in software. */
+static u32 al_eth_tx_l4_proto(const struct sk_buff *skb)
+{
+	u8 proto;
+
+	if (skb->encapsulation ||
+	    skb_network_offset(skb) > FIELD_MAX(TXMETA_L3_OFF) ||
+	    skb_checksum_start_offset(skb) != skb_transport_offset(skb))
+		return 0;
+
+	switch (skb->protocol) {
+	case htons(ETH_P_IP):
+		proto = ip_hdr(skb)->protocol;
+		break;
+	case htons(ETH_P_IPV6):
+		proto = ipv6_hdr(skb)->nexthdr;
+		break;
+	default:
+		return 0;
+	}
+
+	if (proto == IPPROTO_TCP &&
+	    skb->csum_offset == offsetof(struct tcphdr, check))
+		return PROTO_TCP;
+	if (proto == IPPROTO_UDP &&
+	    skb->csum_offset == offsetof(struct udphdr, check))
+		return PROTO_UDP;
+	return 0;
+}
+
+static netdev_features_t al_eth_features_check(struct sk_buff *skb,
+					       struct net_device *dev,
+					       netdev_features_t features)
+{
+	if (skb->ip_summed != CHECKSUM_PARTIAL)
+		return features;
+	if (!al_eth_tx_l4_proto(skb))
+		return features & ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
+	return features;
+}
+
+/* Write the packet's meta descriptor; returns its first buffer's word 1. */
+static u32 al_eth_tx_meta(struct al_eth_ring *ring, struct sk_buff *skb, u32 l4)
+{
+	u32 ctrl = FIELD_PREP(TX_L4_PROTO, l4) | TX_L4_CSUM;
+	u32 w0 = DESC_FIRST | DESC_INT_EN | DESC_META |
+		 FIELD_PREP(DESC_RING_ID, ring->ring_id) |
+		 FIELD_PREP(TXMETA_WORDS_VALID, TXMETA_WORD2);
+	u32 w2 = FIELD_PREP(TXMETA_L3_LEN, skb_network_header_len(skb)) |
+		 FIELD_PREP(TXMETA_L3_OFF, skb_network_offset(skb));
+	u32 idx = ring->next_to_use;
+
+	if (skb->protocol == htons(ETH_P_IP))
+		ctrl |= FIELD_PREP(TX_L3_PROTO, PROTO_IPV4);
+	else
+		ctrl |= FIELD_PREP(TX_L3_PROTO, PROTO_IPV6);
+	if (l4 == PROTO_TCP)
+		w2 |= FIELD_PREP(TXMETA_L4_LEN, tcp_hdr(skb)->doff);
+	ctrl |= TX_L4_PARTIAL;
+
+	ring->tx_buf[idx].len = 0;
+	ring->tx_buf[idx].skb = NULL;
+	ring->desc[idx].len_ctrl = cpu_to_le32(w0);
+	ring->desc[idx].meta_ctrl = 0;
+	ring->desc[idx].buf_ptr = cpu_to_le64(w2);
+	al_eth_ring_advance(ring);
+	return ctrl;
+}
+
 static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct al_eth_adapter *adapter = netdev_priv(dev);
@@ -120,6 +193,7 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 	struct netdev_queue *txq = netdev_get_tx_queue(dev, ring->qid);
 	struct device *ddev = &adapter->pdev->dev;
 	u32 first = ring->next_to_use, idx, flags, len;
+	u32 ctrl = 0, l4 = 0;
 	int nfrags = skb_shinfo(skb)->nr_frags, ndescs, i;
 	struct al_eth_tx_buf *buf;
 	dma_addr_t dma;
@@ -128,16 +202,26 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 		dev_core_stats_tx_dropped_inc(dev);
 		return NETDEV_TX_OK;
 	}
-	if (nfrags + 1 > AL_ETH_MAX_TX_DESCS && skb_linearize(skb))
+	if (skb->ip_summed == CHECKSUM_PARTIAL) {
+		l4 = al_eth_tx_l4_proto(skb);
+		if (!l4 && skb_checksum_help(skb))
+			goto drop;
+	}
+	if (nfrags + 1 + !!l4 > AL_ETH_MAX_TX_DESCS && skb_linearize(skb))
 		goto drop;
 	nfrags = skb_shinfo(skb)->nr_frags;
-	ndescs = nfrags + 1;
+	ndescs = nfrags + 1 + !!l4;
 	if (unlikely(al_eth_tx_free(ring) < ndescs)) {
 		netif_tx_stop_queue(txq);
 		return NETDEV_TX_BUSY;
 	}
 
 	flags = DESC_FIRST | DESC_INT_EN;
+	if (l4) {
+		ctrl = al_eth_tx_meta(ring, skb, l4);
+		/* The M2S raises no completion interrupt for INT_EN on a meta descriptor. */
+		flags = DESC_INT_EN;
+	}
 	for (i = -1; i < nfrags; i++) {
 		if (i < 0) {
 			len = skb_headlen(skb);
@@ -162,10 +246,11 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 		ring->desc[idx].len_ctrl = cpu_to_le32(flags | DESC_CONCAT |
 				FIELD_PREP(DESC_RING_ID, ring->ring_id) |
 				FIELD_PREP(DESC_TX_LEN, len));
-		ring->desc[idx].meta_ctrl = 0;
+		ring->desc[idx].meta_ctrl = cpu_to_le32(ctrl);
 		ring->desc[idx].buf_ptr = cpu_to_le64(dma);
 		al_eth_ring_advance(ring);
 		flags = 0;
+		ctrl = 0;
 	}
 
 	buf = &ring->tx_buf[first];
@@ -288,6 +373,21 @@ static int al_eth_rx_refill(struct al_eth_ring *ring, gfp_t gfp)
 	return n == avail ? 0 : -ENOMEM;
 }
 
+static void al_eth_rx_csum(struct sk_buff *skb, u32 flags)
+{
+	u32 l3 = FIELD_GET(CDESC_L3_PROTO, flags);
+	u32 l4 = FIELD_GET(CDESC_L4_PROTO, flags);
+
+	if (!(skb->dev->features & NETIF_F_RXCSUM))
+		return;
+	if (l3 == PROTO_IPV4 && (flags & CDESC_L3_CSUM_ERR))
+		return;
+	if ((l3 == PROTO_IPV4 || l3 == PROTO_IPV6) &&
+	    (l4 == PROTO_TCP || l4 == PROTO_UDP) &&
+	    !(flags & CDESC_L4_CSUM_ERR))
+		skb->ip_summed = CHECKSUM_UNNECESSARY;
+}
+
 /* Returns true when the descriptor ends a frame; counts delivered ones. */
 static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 			  u32 *pkts, u32 *bytes)
@@ -338,6 +438,7 @@ static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 	*pkts += 1;
 	*bytes += skb->len;
 	skb->protocol = eth_type_trans(skb, ring->adapter->netdev);
+	al_eth_rx_csum(skb, flags);
 	skb_record_rx_queue(skb, ring->qid);
 	napi_gro_receive(&ring->napi, skb);
 	return true;
@@ -939,6 +1040,7 @@ static const struct net_device_ops al_eth_netdev_ops = {
 	.ndo_open		= al_eth_open,
 	.ndo_stop		= al_eth_stop,
 	.ndo_start_xmit		= al_eth_start_xmit,
+	.ndo_features_check	= al_eth_features_check,
 	.ndo_set_rx_mode	= al_eth_set_rx_mode,
 	.ndo_set_mac_address	= al_eth_set_mac_address,
 	.ndo_validate_addr	= eth_validate_addr,
@@ -1347,6 +1449,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	dev->min_mtu = ETH_MIN_MTU;
 	dev->max_mtu = AL_ETH_MAX_FRAME - ETH_HLEN - ETH_FCS_LEN - VLAN_HLEN;
 	dev->hw_features = NETIF_F_SG;
+	dev->hw_features |= NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM | NETIF_F_RXCSUM;
 	dev->features = dev->hw_features | NETIF_F_HIGHDMA;
 	/* Tagged frames get no offloads: the parser path takes untagged ones. */
 	dev->vlan_features = NETIF_F_SG | NETIF_F_HIGHDMA;

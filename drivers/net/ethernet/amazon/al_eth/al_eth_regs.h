@@ -114,11 +114,34 @@
 #define DESC_LAST			BIT(27)
 #define DESC_FIRST			BIT(26)
 #define DESC_RING_ID			GENMASK(25, 24)
+#define DESC_META			BIT(23)
 #define DESC_TX_LEN			GENMASK(19, 0)
 #define DESC_RX_LEN			GENMASK(15, 0)
 
 #define CDESC_ERROR			BIT(31)
 #define CDESC_ETH_ERROR			BIT(16)
+#define CDESC_L4_CSUM_ERR		BIT(14)
+#define CDESC_L3_CSUM_ERR		BIT(13)
+#define CDESC_L4_PROTO			GENMASK(12, 8)
+#define CDESC_L3_PROTO			GENMASK(4, 0)
+
+#define PROTO_IPV4			8
+#define PROTO_IPV6			11
+#define PROTO_TCP			12
+#define PROTO_UDP			13
+
+/* Word 1 of a packet's first buffer descriptor */
+#define TX_L3_PROTO			GENMASK(4, 0)
+#define TX_L4_PROTO			GENMASK(12, 8)
+#define TX_L4_CSUM			BIT(14)
+#define TX_L4_PARTIAL			BIT(17)
+
+/* TX meta descriptor: word 0, then word 2 in the buffer pointer's low half */
+#define TXMETA_WORDS_VALID		GENMASK(15, 12)
+#define  TXMETA_WORD2			BIT(2)
+#define TXMETA_L3_LEN			GENMASK(7, 0)
+#define TXMETA_L3_OFF			GENMASK(15, 8)
+#define TXMETA_L4_LEN			GENMASK(21, 16)
 
 /* Ethernet controller (BAR4) */
 #define EC_GEN_EN			0x084
