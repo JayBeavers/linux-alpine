@@ -416,6 +416,22 @@ static void al_eth_rx_csum(struct sk_buff *skb, u32 flags)
 		skb->ip_summed = CHECKSUM_UNNECESSARY;
 }
 
+/* Only IP frames are hashed: on four tuples for TCP and UDP, else two. */
+static void al_eth_rx_hash(struct sk_buff *skb, u32 flags, u32 hash)
+{
+	u32 l3 = FIELD_GET(CDESC_L3_PROTO, flags);
+	u32 l4 = FIELD_GET(CDESC_L4_PROTO, flags);
+
+	if (!(skb->dev->features & NETIF_F_RXHASH) ||
+	    (l3 != PROTO_IPV4 && l3 != PROTO_IPV6))
+		return;
+	/* Spread the 16-bit hash over 32 bits, as reciprocal_scale() wants. */
+	hash = FIELD_GET(CDESC_RX_HASH, hash);
+	skb_set_hash(skb, hash << 16 ^ hash,
+		     l4 == PROTO_TCP || l4 == PROTO_UDP ? PKT_HASH_TYPE_L4 :
+		     PKT_HASH_TYPE_L3);
+}
+
 /* Returns true when the descriptor ends a frame; counts delivered ones. */
 static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 			  u32 *pkts, u32 *bytes)
@@ -467,6 +483,7 @@ static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 	*bytes += skb->len;
 	skb->protocol = eth_type_trans(skb, ring->adapter->netdev);
 	al_eth_rx_csum(skb, flags);
+	al_eth_rx_hash(skb, flags, le32_to_cpu(cd->len));
 	skb_record_rx_queue(skb, ring->qid);
 	napi_gro_receive(&ring->napi, skb);
 	return true;
@@ -1261,6 +1278,56 @@ static void al_eth_get_rmon_stats(struct net_device *dev,
 	*ranges = al_eth_rmon_ranges;
 }
 
+static u32 al_eth_get_rx_ring_count(struct net_device *dev)
+{
+	return AL_ETH_NUM_QUEUES;
+}
+
+static u32 al_eth_get_rxfh_key_size(struct net_device *dev)
+{
+	return AL_ETH_RSS_KEY_SIZE;
+}
+
+static u32 al_eth_get_rxfh_indir_size(struct net_device *dev)
+{
+	return AL_ETH_RSS_INDIR_SIZE;
+}
+
+static int al_eth_get_rxfh(struct net_device *dev,
+			   struct ethtool_rxfh_param *rxfh)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	int i;
+
+	rxfh->hfunc = ETH_RSS_HASH_TOP;
+	if (rxfh->key)
+		memcpy(rxfh->key, adapter->rss_key, AL_ETH_RSS_KEY_SIZE);
+	if (rxfh->indir)
+		for (i = 0; i < AL_ETH_RSS_INDIR_SIZE; i++)
+			rxfh->indir[i] = adapter->rss_indir[i];
+	return 0;
+}
+
+static int al_eth_set_rxfh(struct net_device *dev,
+			   struct ethtool_rxfh_param *rxfh,
+			   struct netlink_ext_ack *extack)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	int i;
+
+	if (rxfh->hfunc != ETH_RSS_HASH_NO_CHANGE &&
+	    rxfh->hfunc != ETH_RSS_HASH_TOP)
+		return -EOPNOTSUPP;
+	if (rxfh->key)
+		memcpy(adapter->rss_key, rxfh->key, AL_ETH_RSS_KEY_SIZE);
+	if (rxfh->indir)
+		for (i = 0; i < AL_ETH_RSS_INDIR_SIZE; i++)
+			adapter->rss_indir[i] = rxfh->indir[i];
+	if (netif_running(dev))
+		al_eth_rss_write(adapter);
+	return 0;
+}
+
 static const struct ethtool_ops al_eth_ethtool_ops = {
 	.get_drvinfo		= al_eth_get_drvinfo,
 	.get_link		= ethtool_op_get_link,
@@ -1274,6 +1341,11 @@ static const struct ethtool_ops al_eth_ethtool_ops = {
 	.get_eth_mac_stats	= al_eth_get_eth_mac_stats,
 	.get_pause_stats	= al_eth_get_pause_stats,
 	.get_rmon_stats		= al_eth_get_rmon_stats,
+	.get_rx_ring_count	= al_eth_get_rx_ring_count,
+	.get_rxfh_key_size	= al_eth_get_rxfh_key_size,
+	.get_rxfh_indir_size	= al_eth_get_rxfh_indir_size,
+	.get_rxfh		= al_eth_get_rxfh,
+	.set_rxfh		= al_eth_set_rxfh,
 };
 
 static struct al_eth_adapter *to_adapter(struct phylink_config *config)
@@ -1389,6 +1461,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	struct al_eth_adapter *adapter;
 	struct net_device *dev;
 	u8 hw_addr[ETH_ALEN];
+	int i;
 	int ret;
 
 	if (!np)
@@ -1428,6 +1501,8 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	INIT_DELAYED_WORK(&adapter->service_task, al_eth_service_task);
 	adapter->last_reset = jiffies - AL_ETH_RESET_INTERVAL;
 	netdev_rss_key_fill(adapter->rss_key, sizeof(adapter->rss_key));
+	for (i = 0; i < AL_ETH_RSS_INDIR_SIZE; i++)
+		adapter->rss_indir[i] = ethtool_rxfh_indir_default(i, AL_ETH_NUM_QUEUES);
 	spin_lock_init(&adapter->stats_lock);
 
 	ret = of_get_phy_mode(np, &adapter->phy_mode);
@@ -1479,6 +1554,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	dev->hw_features = NETIF_F_SG;
 	dev->hw_features |= NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM | NETIF_F_RXCSUM;
 	dev->hw_features |= NETIF_F_TSO | NETIF_F_TSO6;
+	dev->hw_features |= NETIF_F_RXHASH;
 	dev->features = dev->hw_features | NETIF_F_HIGHDMA;
 	/* Tagged frames get no offloads: the parser path takes untagged ones. */
 	dev->vlan_features = NETIF_F_SG | NETIF_F_HIGHDMA;

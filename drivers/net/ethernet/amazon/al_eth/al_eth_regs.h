@@ -124,6 +124,7 @@
 #define CDESC_L3_CSUM_ERR		BIT(13)
 #define CDESC_L4_PROTO			GENMASK(12, 8)
 #define CDESC_L3_PROTO			GENMASK(4, 0)
+#define CDESC_RX_HASH			GENMASK(31, 16)
 
 #define PROTO_IPV4			8
 #define PROTO_IPV6			11

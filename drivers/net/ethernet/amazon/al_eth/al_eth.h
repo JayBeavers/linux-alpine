@@ -20,6 +20,7 @@
 #define AL_ETH_RX_BUF_LEN	(PAGE_SIZE - AL_ETH_RX_HEADROOM - \
 				 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
 #define AL_ETH_RSS_KEY_SIZE	40
+#define AL_ETH_RSS_INDIR_SIZE	256
 
 struct al_eth_desc {
 	__le32 len_ctrl;
@@ -126,6 +127,7 @@ struct al_eth_adapter {
 	struct al_eth_ring tx_ring[AL_ETH_NUM_QUEUES];
 	struct al_eth_ring rx_ring[AL_ETH_NUM_QUEUES];
 	u8 rss_key[AL_ETH_RSS_KEY_SIZE];
+	u8 rss_indir[AL_ETH_RSS_INDIR_SIZE];
 	bool up;			/* rings and vectors live */
 	bool reset_pending;		/* held back by the rate limit */
 	struct work_struct reset_task;
@@ -154,6 +156,7 @@ void al_eth_mac_table_clear(struct al_eth_adapter *adapter, int idx);
 void al_eth_get_hw_addr(struct al_eth_adapter *adapter, u8 *addr);
 void al_eth_tx_queue_init(struct al_eth_ring *ring);
 void al_eth_rx_queue_init(struct al_eth_ring *ring);
+void al_eth_rss_write(struct al_eth_adapter *adapter);
 void al_eth_mac_stats_update(struct al_eth_adapter *adapter, bool count);
 void al_eth_irq_config(struct al_eth_adapter *adapter);
 void al_eth_irq_unmask_all(struct al_eth_adapter *adapter);

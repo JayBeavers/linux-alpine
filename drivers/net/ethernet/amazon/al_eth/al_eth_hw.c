@@ -17,7 +17,6 @@
 #include "al_eth_regs.h"
 
 #define AL_ETH_REF_CLK_KHZ	375000
-#define AL_ETH_THASH_ENTRIES	256
 #define AL_ETH_FSM_ENTRIES	128
 #define S2M_COAL_SB_CLOCKS	200
 #define MOD_RES_TICKS		15
@@ -339,6 +338,22 @@ static void al_eth_ec_init(struct al_eth_adapter *adapter)
 	al_rmw(ec + EC_TSO_IN_CFG, TSO_IN_CFG_PAD, 0);
 }
 
+/* The key is programmed a little-endian word at a time, as the vendor does. */
+void al_eth_rss_write(struct al_eth_adapter *adapter)
+{
+	void __iomem *ec = adapter->ec;
+	int i;
+
+	for (i = 0; i < AL_ETH_RSS_KEY_SIZE / 4; i++)
+		writel(get_unaligned_le32(&adapter->rss_key[i * 4]),
+		       ec + EC_RFW_HASH_KEY(i));
+	for (i = 0; i < AL_ETH_RSS_INDIR_SIZE; i++) {
+		writel(i, ec + EC_RFW_THASH_ADDR);
+		writel(FIELD_PREP(THASH_QUEUE, adapter->rss_indir[i]),
+		       ec + EC_RFW_THASH_DATA);
+	}
+}
+
 static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
 {
 	void __iomem *ec = adapter->ec;
@@ -352,15 +367,7 @@ static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
 	}
 	writel(CTRL_DEF_RSS, ec + EC_RFW_CTRL_TABLE_DEF);
 
-	for (i = 0; i < AL_ETH_RSS_KEY_SIZE / 4; i++)
-		writel(get_unaligned_le32(&adapter->rss_key[i * 4]),
-		       ec + EC_RFW_HASH_KEY(i));
-	for (i = 0; i < AL_ETH_THASH_ENTRIES; i++) {
-		writel(i, ec + EC_RFW_THASH_ADDR);
-		writel(FIELD_PREP(THASH_QUEUE,
-				  ethtool_rxfh_indir_default(i, AL_ETH_NUM_QUEUES)),
-		       ec + EC_RFW_THASH_DATA);
-	}
+	al_eth_rss_write(adapter);
 	/* Hash TCP and UDP on four tuples, other IP on two, the rest to queue 0. */
 	for (i = 0; i < AL_ETH_FSM_ENTRIES; i++) {
 		switch (i & 7) {
