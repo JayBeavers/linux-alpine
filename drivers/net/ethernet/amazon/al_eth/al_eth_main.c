@@ -902,6 +902,86 @@ static const struct net_device_ops al_eth_netdev_ops = {
 	.ndo_eth_ioctl		= al_eth_ioctl,
 };
 
+static void al_eth_get_drvinfo(struct net_device *dev,
+			       struct ethtool_drvinfo *info)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	strscpy(info->driver, DRV_NAME, sizeof(info->driver));
+	strscpy(info->bus_info, pci_name(adapter->pdev), sizeof(info->bus_info));
+}
+
+static int al_eth_get_link_ksettings(struct net_device *dev,
+				     struct ethtool_link_ksettings *cmd)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	return phylink_ethtool_ksettings_get(adapter->phylink, cmd);
+}
+
+static int al_eth_set_link_ksettings(struct net_device *dev,
+				     const struct ethtool_link_ksettings *cmd)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	return phylink_ethtool_ksettings_set(adapter->phylink, cmd);
+}
+
+static int al_eth_nway_reset(struct net_device *dev)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	return phylink_ethtool_nway_reset(adapter->phylink);
+}
+
+static void al_eth_get_pauseparam(struct net_device *dev,
+				  struct ethtool_pauseparam *pause)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	phylink_ethtool_get_pauseparam(adapter->phylink, pause);
+}
+
+static int al_eth_set_pauseparam(struct net_device *dev,
+				 struct ethtool_pauseparam *pause)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	return phylink_ethtool_set_pauseparam(adapter->phylink, pause);
+}
+
+static void al_eth_get_ringparam(struct net_device *dev,
+				 struct ethtool_ringparam *ring,
+				 struct kernel_ethtool_ringparam *kring,
+				 struct netlink_ext_ack *extack)
+{
+	ring->rx_max_pending = AL_ETH_RX_RING_SIZE;
+	ring->tx_max_pending = AL_ETH_TX_RING_SIZE;
+	ring->rx_pending = AL_ETH_RX_RING_SIZE;
+	ring->tx_pending = AL_ETH_TX_RING_SIZE;
+}
+
+static void al_eth_get_channels(struct net_device *dev,
+				struct ethtool_channels *ch)
+{
+	ch->max_rx = AL_ETH_NUM_QUEUES;
+	ch->max_tx = AL_ETH_NUM_QUEUES;
+	ch->rx_count = AL_ETH_NUM_QUEUES;
+	ch->tx_count = AL_ETH_NUM_QUEUES;
+}
+
+static const struct ethtool_ops al_eth_ethtool_ops = {
+	.get_drvinfo		= al_eth_get_drvinfo,
+	.get_link		= ethtool_op_get_link,
+	.get_link_ksettings	= al_eth_get_link_ksettings,
+	.set_link_ksettings	= al_eth_set_link_ksettings,
+	.nway_reset		= al_eth_nway_reset,
+	.get_pauseparam		= al_eth_get_pauseparam,
+	.set_pauseparam		= al_eth_set_pauseparam,
+	.get_ringparam		= al_eth_get_ringparam,
+	.get_channels		= al_eth_get_channels,
+};
+
 static struct al_eth_adapter *to_adapter(struct phylink_config *config)
 {
 	return netdev_priv(to_net_dev(config->dev));
@@ -1096,6 +1176,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	dev->netdev_ops = &al_eth_netdev_ops;
+	dev->ethtool_ops = &al_eth_ethtool_ops;
 	dev->watchdog_timeo = 5 * HZ;
 	dev->min_mtu = ETH_MIN_MTU;
 	dev->max_mtu = AL_ETH_MAX_FRAME - ETH_HLEN - ETH_FCS_LEN - VLAN_HLEN;
