@@ -132,16 +132,21 @@
 
 /* Word 1 of a packet's first buffer descriptor */
 #define TX_L3_PROTO			GENMASK(4, 0)
+#define TX_TSO				BIT(7)
 #define TX_L4_PROTO			GENMASK(12, 8)
+#define TX_IPV4_CSUM			BIT(13)
 #define TX_L4_CSUM			BIT(14)
 #define TX_L4_PARTIAL			BIT(17)
 
 /* TX meta descriptor: word 0, then word 2 in the buffer pointer's low half */
 #define TXMETA_WORDS_VALID		GENMASK(15, 12)
 #define  TXMETA_WORD2			BIT(2)
+#define TXMETA_MSS_HI			GENMASK(19, 16)
 #define TXMETA_L3_LEN			GENMASK(7, 0)
 #define TXMETA_L3_OFF			GENMASK(15, 8)
 #define TXMETA_L4_LEN			GENMASK(21, 16)
+#define TXMETA_MSS_LO			GENMASK(31, 22)
+#define AL_ETH_TSO_MSS_MAX		9800
 
 /* Ethernet controller (BAR4) */
 #define EC_GEN_EN			0x084

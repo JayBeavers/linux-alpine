@@ -147,6 +147,16 @@ static u32 al_eth_tx_l4_proto(const struct sk_buff *skb)
 	return 0;
 }
 
+/* The engine does not pad: the last segment must reach the minimum frame. */
+static bool al_eth_tso_ok(const struct sk_buff *skb)
+{
+	u32 mss = skb_shinfo(skb)->gso_size;
+	u32 hdr = skb_tcp_all_headers(skb);
+	u32 rem = (skb->len - hdr) % mss;
+
+	return mss <= AL_ETH_TSO_MSS_MAX && (!rem || hdr + rem >= ETH_ZLEN);
+}
+
 static netdev_features_t al_eth_features_check(struct sk_buff *skb,
 					       struct net_device *dev,
 					       netdev_features_t features)
@@ -155,6 +165,8 @@ static netdev_features_t al_eth_features_check(struct sk_buff *skb,
 		return features;
 	if (!al_eth_tx_l4_proto(skb))
 		return features & ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
+	if (skb_is_gso(skb) && !al_eth_tso_ok(skb))
+		return features & ~NETIF_F_GSO_MASK;
 	return features;
 }
 
@@ -175,7 +187,19 @@ static u32 al_eth_tx_meta(struct al_eth_ring *ring, struct sk_buff *skb, u32 l4)
 		ctrl |= FIELD_PREP(TX_L3_PROTO, PROTO_IPV6);
 	if (l4 == PROTO_TCP)
 		w2 |= FIELD_PREP(TXMETA_L4_LEN, tcp_hdr(skb)->doff);
-	ctrl |= TX_L4_PARTIAL;
+
+	if (skb_is_gso(skb)) {
+		u32 mss = skb_shinfo(skb)->gso_size;
+
+		ctrl |= TX_TSO;
+		if (skb->protocol == htons(ETH_P_IP))
+			ctrl |= TX_IPV4_CSUM;
+		/* The field is split: MSS bits 13:10 in word 0, 9:0 in word 2. */
+		w0 |= FIELD_PREP(TXMETA_MSS_HI, mss >> 10);
+		w2 |= FIELD_PREP(TXMETA_MSS_LO, mss & 0x3ff);
+	} else {
+		ctrl |= TX_L4_PARTIAL;
+	}
 
 	ring->tx_buf[idx].len = 0;
 	ring->tx_buf[idx].skb = NULL;
@@ -258,6 +282,10 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 	buf->ndescs = ndescs;
 	buf->pkts = 1;
 	buf->bytes = skb->len;
+	if (skb_is_gso(skb)) {
+		buf->pkts = skb_shinfo(skb)->gso_segs;
+		buf->bytes += (buf->pkts - 1) * skb_tcp_all_headers(skb);
+	}
 	netdev_tx_sent_queue(txq, buf->bytes);
 	skb_tx_timestamp(skb);
 
@@ -1450,6 +1478,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	dev->max_mtu = AL_ETH_MAX_FRAME - ETH_HLEN - ETH_FCS_LEN - VLAN_HLEN;
 	dev->hw_features = NETIF_F_SG;
 	dev->hw_features |= NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM | NETIF_F_RXCSUM;
+	dev->hw_features |= NETIF_F_TSO | NETIF_F_TSO6;
 	dev->features = dev->hw_features | NETIF_F_HIGHDMA;
 	/* Tagged frames get no offloads: the parser path takes untagged ones. */
 	dev->vlan_features = NETIF_F_SG | NETIF_F_HIGHDMA;
