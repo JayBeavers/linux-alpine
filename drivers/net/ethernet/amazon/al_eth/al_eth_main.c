@@ -23,9 +23,15 @@
 #define AL_ETH_TX_WAKE_THRESH	(AL_ETH_MAX_TX_DESCS * 2)
 #define AL_ETH_RESET_INTERVAL	(10 * HZ)
 #define AL_ETH_SERVICE_INTERVAL	HZ
+#define AL_ETH_UC_FIRST		1
+#define AL_ETH_UC_LAST		28
+#define AL_ETH_MC_IDX		29
 #define AL_ETH_BC_IDX		30
+#define AL_ETH_CATCHALL_IDX	31
 
 static const u8 al_eth_mask_all[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+static const u8 al_eth_mc_bit[ETH_ALEN] = { 0x01 };
+static const u8 al_eth_zero[ETH_ALEN];
 
 struct al_eth_ring_totals {
 	u64 packets;
@@ -673,6 +679,8 @@ static void al_eth_service_task(struct work_struct *work)
 	schedule_delayed_work(&adapter->service_task, delay);
 }
 
+static void al_eth_set_rx_mode(struct net_device *dev);
+
 static int al_eth_up(struct al_eth_adapter *adapter)
 {
 	struct net_device *dev = adapter->netdev;
@@ -710,7 +718,10 @@ static int al_eth_up(struct al_eth_adapter *adapter)
 		goto err_hw;
 	al_eth_napi_enable(adapter, true);
 	al_eth_irq_unmask_all(adapter);
+	netif_addr_lock_bh(dev);
 	adapter->up = true;
+	al_eth_set_rx_mode(dev);
+	netif_addr_unlock_bh(dev);
 	al_eth_mac_start(adapter);
 	phylink_start(adapter->phylink);
 	netif_tx_start_all_queues(dev);
@@ -731,7 +742,9 @@ static void al_eth_down(struct al_eth_adapter *adapter)
 
 	if (!adapter->up)
 		return;
+	netif_addr_lock_bh(adapter->netdev);
 	adapter->up = false;
+	netif_addr_unlock_bh(adapter->netdev);
 	cancel_delayed_work_sync(&adapter->service_task);
 	phylink_stop(adapter->phylink);
 	netif_tx_disable(adapter->netdev);
@@ -795,6 +808,50 @@ static void al_eth_tx_timeout(struct net_device *dev, unsigned int txqueue)
 	al_eth_schedule_reset(netdev_priv(dev));
 }
 
+static void al_eth_set_rx_mode(struct net_device *dev)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	bool promisc = dev->flags & IFF_PROMISC;
+	struct netdev_hw_addr *ha;
+	int idx = AL_ETH_UC_FIRST;
+
+	/* Called under netif_addr_lock, which also covers adapter->up. */
+	if (!adapter->up)
+		return;
+	if (netdev_uc_count(dev) > AL_ETH_UC_LAST - AL_ETH_UC_FIRST + 1)
+		promisc = true;
+	if (!promisc)
+		netdev_for_each_uc_addr(ha, dev)
+			al_eth_mac_table_set(adapter, idx++, ha->addr,
+					     al_eth_mask_all, true);
+	for (; idx <= AL_ETH_UC_LAST; idx++)
+		al_eth_mac_table_clear(adapter, idx);
+
+	if ((dev->flags & IFF_ALLMULTI) || !netdev_mc_empty(dev))
+		al_eth_mac_table_set(adapter, AL_ETH_MC_IDX, al_eth_mc_bit,
+				     al_eth_mc_bit, true);
+	else
+		al_eth_mac_table_clear(adapter, AL_ETH_MC_IDX);
+
+	al_eth_mac_table_set(adapter, AL_ETH_CATCHALL_IDX, al_eth_zero, al_eth_zero,
+			     promisc);
+}
+
+static int al_eth_set_mac_address(struct net_device *dev, void *p)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	int ret = eth_mac_addr(dev, p);
+
+	if (ret)
+		return ret;
+	netif_addr_lock_bh(dev);
+	if (adapter->up)
+		al_eth_mac_table_set(adapter, 0, dev->dev_addr,
+				     al_eth_mask_all, true);
+	netif_addr_unlock_bh(dev);
+	return 0;
+}
+
 static int al_eth_change_mtu(struct net_device *dev, int mtu)
 {
 	struct al_eth_adapter *adapter = netdev_priv(dev);
@@ -836,6 +893,8 @@ static const struct net_device_ops al_eth_netdev_ops = {
 	.ndo_open		= al_eth_open,
 	.ndo_stop		= al_eth_stop,
 	.ndo_start_xmit		= al_eth_start_xmit,
+	.ndo_set_rx_mode	= al_eth_set_rx_mode,
+	.ndo_set_mac_address	= al_eth_set_mac_address,
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_change_mtu		= al_eth_change_mtu,
 	.ndo_tx_timeout		= al_eth_tx_timeout,
@@ -1044,6 +1103,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	dev->features = dev->hw_features | NETIF_F_HIGHDMA;
 	/* Tagged frames get no offloads: the parser path takes untagged ones. */
 	dev->vlan_features = NETIF_F_SG | NETIF_F_HIGHDMA;
+	dev->priv_flags |= IFF_UNICAST_FLT | IFF_LIVE_ADDR_CHANGE;
 	al_eth_rings_init(adapter);
 
 	ret = al_eth_phylink_create(adapter);

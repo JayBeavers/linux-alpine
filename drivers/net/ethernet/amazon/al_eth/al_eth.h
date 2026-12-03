@@ -116,6 +116,7 @@ void al_eth_mac_link_up(struct al_eth_adapter *adapter, int speed, int duplex,
 void al_eth_set_frame_len(struct al_eth_adapter *adapter, int mtu);
 void al_eth_mac_table_set(struct al_eth_adapter *adapter, int idx,
 			  const u8 *addr, const u8 *mask, bool accept);
+void al_eth_mac_table_clear(struct al_eth_adapter *adapter, int idx);
 void al_eth_get_hw_addr(struct al_eth_adapter *adapter, u8 *addr);
 void al_eth_tx_queue_init(struct al_eth_ring *ring);
 void al_eth_rx_queue_init(struct al_eth_ring *ring);

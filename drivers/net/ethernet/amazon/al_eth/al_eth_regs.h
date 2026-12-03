@@ -168,6 +168,7 @@
 #define  FWD_MAC_DROP			BIT(0)
 #define  FWD_MAC_UDMA0			BIT(3)
 #define  FWD_MAC_RX_VALID		BIT(15)
+#define AL_ETH_FWD_MAC_NUM		32
 #define EC_TFW_UDMA0_FWD_DEC		0xc70
 #define EC_TMI_TX_CFG			0xcc0
 #define  TMI_SWAP_BYTES			BIT(0)

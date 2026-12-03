@@ -599,6 +599,13 @@ void al_eth_mac_table_set(struct al_eth_adapter *adapter, int idx,
 			   (accept ? FWD_MAC_UDMA0 : FWD_MAC_DROP));
 }
 
+void al_eth_mac_table_clear(struct al_eth_adapter *adapter, int idx)
+{
+	static const u8 zero[ETH_ALEN];
+
+	al_mac_table_write(adapter, idx, zero, zero, 0);
+}
+
 void al_eth_get_hw_addr(struct al_eth_adapter *adapter, u8 *addr)
 {
 	u32 lo = readl(adapter->ec + EC_FWD_MAC(0) + FWD_MAC_DATA_L);
