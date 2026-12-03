@@ -32,7 +32,7 @@ config AL_ETH
 	tristate "Annapurna Labs Alpine Ethernet support"
 	depends on PCI_MSI && (ARCH_ALPINE || COMPILE_TEST)
 	depends on OF
-	select PHYLIB
+	select PHYLINK
 	help
 	  This driver supports the Ethernet controllers integrated in
 	  Annapurna Labs Alpine SoCs.

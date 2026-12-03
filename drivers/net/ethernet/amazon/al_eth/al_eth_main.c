@@ -7,11 +7,98 @@
 #include <linux/etherdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_mdio.h>
+#include <linux/of_net.h>
 #include <linux/pci.h>
 #include "al_eth.h"
 #include "al_eth_regs.h"
 
 #define DRV_NAME		"al_eth"
+
+static struct al_eth_adapter *to_adapter(struct phylink_config *config)
+{
+	return netdev_priv(to_net_dev(config->dev));
+}
+
+static void al_eth_mac_config_phylink(struct phylink_config *config,
+				      unsigned int mode,
+				      const struct phylink_link_state *state)
+{
+}
+
+static void al_eth_mac_link_down(struct phylink_config *config,
+				 unsigned int mode, phy_interface_t interface)
+{
+}
+
+static void al_eth_mac_link_up_phylink(struct phylink_config *config,
+				       struct phy_device *phy,
+				       unsigned int mode,
+				       phy_interface_t interface, int speed,
+				       int duplex, bool tx_pause, bool rx_pause)
+{
+	al_eth_mac_link_up(to_adapter(config), speed, duplex, tx_pause,
+			   rx_pause);
+}
+
+static const struct phylink_mac_ops al_eth_phylink_ops = {
+	.mac_config	= al_eth_mac_config_phylink,
+	.mac_link_down	= al_eth_mac_link_down,
+	.mac_link_up	= al_eth_mac_link_up_phylink,
+};
+
+static int al_eth_phylink_create(struct al_eth_adapter *adapter)
+{
+	struct phylink_config *config = &adapter->phylink_config;
+	struct device_node *np = adapter->pdev->dev.of_node;
+	struct phylink *pl;
+
+	config->dev = &adapter->netdev->dev;
+	config->type = PHYLINK_NETDEV;
+	config->mac_capabilities = MAC_SYM_PAUSE | MAC_ASYM_PAUSE;
+	if (adapter->advanced) {
+		config->mac_capabilities |= MAC_10000FD;
+		__set_bit(PHY_INTERFACE_MODE_10GBASER,
+			  config->supported_interfaces);
+	} else {
+		config->mac_capabilities |= MAC_10 | MAC_100 | MAC_1000FD;
+		phy_interface_set_rgmii(config->supported_interfaces);
+	}
+
+	pl = phylink_create(config, of_fwnode_handle(np), adapter->phy_mode,
+			    &al_eth_phylink_ops);
+	if (IS_ERR(pl))
+		return PTR_ERR(pl);
+	adapter->phylink = pl;
+	return 0;
+}
+
+/* A PHY on another port's MDIO bus must go before that port does. */
+static int al_eth_link_phy_owner(struct al_eth_adapter *adapter)
+{
+	struct device *dev = &adapter->pdev->dev;
+	struct device_node *phy_np;
+	struct phy_device *phy;
+	struct device *owner;
+	int ret = 0;
+
+	phy_np = of_parse_phandle(dev->of_node, "phy-handle", 0);
+	if (!phy_np)
+		return 0;
+	phy = of_phy_find_device(phy_np);
+	if (!phy)
+		ret = dev_err_probe(dev, -EPROBE_DEFER, "PHY %pOF not registered\n",
+				    phy_np);
+	of_node_put(phy_np);
+	if (!phy)
+		return ret;
+	owner = phy->mdio.bus->parent;
+	if (owner != dev &&
+	    !device_link_add(dev, owner, DL_FLAG_AUTOREMOVE_CONSUMER))
+		ret = -EINVAL;
+	put_device(&phy->mdio.dev);
+	return ret;
+}
 
 static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
@@ -54,7 +141,16 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(adapter->ec))
 		return PTR_ERR(adapter->ec);
 
+	ret = of_get_phy_mode(np, &adapter->phy_mode);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "no phy-connection-type\n");
+
 	mdio_np = of_get_available_child_by_name(np, "mdio");
+	if (!mdio_np) {
+		ret = al_eth_link_phy_owner(adapter);
+		if (ret)
+			return ret;
+	}
 
 	/* The FLR clears the MSI-X setup and bus mastering: do it first. */
 	al_eth_flr(adapter);
@@ -72,7 +168,19 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		if (ret)
 			return ret;
 	}
+
+	ret = al_eth_phylink_create(adapter);
+	if (ret)
+		return ret;
 	return 0;
+}
+
+static void al_eth_remove(struct pci_dev *pdev)
+{
+	struct net_device *dev = pci_get_drvdata(pdev);
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	phylink_destroy(adapter->phylink);
 }
 
 static const struct pci_device_id al_eth_pci_tbl[] = {
@@ -86,6 +194,7 @@ static struct pci_driver al_eth_driver = {
 	.name		= DRV_NAME,
 	.id_table	= al_eth_pci_tbl,
 	.probe		= al_eth_probe,
+	.remove		= al_eth_remove,
 };
 module_pci_driver(al_eth_driver);
 

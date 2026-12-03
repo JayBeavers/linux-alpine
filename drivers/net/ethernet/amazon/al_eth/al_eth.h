@@ -3,6 +3,7 @@
 #define AL_ETH_H
 
 #include <linux/netdevice.h>
+#include <linux/phylink.h>
 
 #define AL_ETH_NUM_QUEUES	4
 #define AL_ETH_MAX_TX_DESCS	20	/* per packet, UDMA prefetch limit */
@@ -23,6 +24,9 @@ struct al_eth_adapter {
 	void __iomem *mac;
 	void __iomem *ec;
 	bool advanced;			/* 10G MAC */
+	phy_interface_t phy_mode;
+	struct phylink *phylink;
+	struct phylink_config phylink_config;
 	struct mii_bus *mdio;		/* only on the port that owns the bus */
 	u32 mdc_khz;
 };
