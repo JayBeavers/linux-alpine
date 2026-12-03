@@ -15,7 +15,7 @@
 
 static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
-	struct device_node *np = pdev->dev.of_node;
+	struct device_node *np = pdev->dev.of_node, *mdio_np;
 	struct al_eth_adapter *adapter;
 	struct net_device *dev;
 	int ret;
@@ -54,13 +54,24 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(adapter->ec))
 		return PTR_ERR(adapter->ec);
 
+	mdio_np = of_get_available_child_by_name(np, "mdio");
+
 	/* The FLR clears the MSI-X setup and bus mastering: do it first. */
 	al_eth_flr(adapter);
 	pci_set_master(pdev);
 	ret = pci_alloc_irq_vectors(pdev, AL_ETH_MSIX_VECS, AL_ETH_MSIX_VECS,
 				    PCI_IRQ_MSIX);
-	if (ret < 0)
+	if (ret < 0) {
+		of_node_put(mdio_np);
 		return dev_err_probe(&pdev->dev, ret, "cannot get MSI-X\n");
+	}
+
+	if (mdio_np) {
+		ret = al_eth_mdio_register(adapter, mdio_np);
+		of_node_put(mdio_np);
+		if (ret)
+			return ret;
+	}
 	return 0;
 }
 

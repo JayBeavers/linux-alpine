@@ -83,13 +83,75 @@
 #define AL_ETH_MSIX_TX(q)		(7 + (q))
 #define AL_ETH_MSIX_VECS		11
 
+/* Ethernet controller (BAR4) */
+#define EC_MAC_MIN_PKT			0x0c4
+#define EC_MAC_MAX_PKT			0x0c8
+#define EC_EFC_EC_PAUSE			0xcd0
+#define EC_EFC_EC_XOFF			0xcd4
+#define  EFC_XOFF_GEN			BIT(8)
+#define EC_EFC_XON			0xcd8
+#define EC_EFC_RX_FIFO_HYST		0xce4
+#define EC_EFC_XOFF_TIMER_1G		0xcec
+#define EC_FC_UDMA_Q_PAUSE(u)		(0xd00 + (u) * 0x80)
+#define EC_FC_UDMA_Q_XOFF(u)		(0xd44 + (u) * 0x80)
+
 /* MAC (BAR2) */
 #define MAC_SCRATCH_1G			0x004	/* bootloader board parameters */
+#define MAC_1G_CMD_CFG			0x008
+#define  CMD_TX_ENA			BIT(0)
+#define  CMD_RX_ENA			BIT(1)
+#define  CMD_1G_SPD			BIT(3)
+#define  CMD_PROMIS_EN			BIT(4)
+#define  CMD_HD_EN			BIT(10)
+#define  CMD_10M_SPD			BIT(25)
+#define  MAC_1G_CMD_DEFAULT		0x01800010
+#define MAC_1G_FRM_LEN			0x014
+#define MAC_1G_PAUSE_QUANT		0x018
+#define MAC_1G_RX_SECTION_EMPTY		0x01c
+#define MAC_1G_RX_SECTION_FULL		0x020
+#define MAC_1G_TX_SECTION_EMPTY		0x024
+#define MAC_1G_TX_SECTION_FULL		0x028
+#define MAC_1G_RX_ALMOST_EMPTY		0x02c
+#define MAC_1G_RX_ALMOST_FULL		0x030
+#define MAC_1G_TX_ALMOST_EMPTY		0x034
+#define MAC_1G_TX_ALMOST_FULL		0x038
 #define MAC_SCRATCH_10G			0x404
+#define MAC_10G_CMD_CFG			0x408
+#define  MAC_10G_CMD_DEFAULT		0x01022810
+#define MAC_10G_FRM_LEN			0x414
+#define MAC_10G_MDIO_CFG		0x430
+#define  MDIO_BUSY			BIT(0)
+#define  MDIO_ERROR			BIT(1)
+#define  MDIO_HOLD_TIME			GENMASK(4, 2)
+#define  MDIO_CL45			BIT(6)
+#define  MDIO_DIVISOR			GENMASK(15, 7)
+#define MAC_10G_MDIO_CMD		0x434
+#define  MDIO_CMD_READ			BIT(15)
+#define MAC_10G_MDIO_DATA		0x438
+#define MAC_10G_MDIO_REGADDR		0x43c
+#define MAC_10G_CL01_PAUSE_QUANTA	0x454
+#define MAC_10G_CL01_QUANTA_THRESH	0x464
+#define MAC_GEN_CFG			0x90c
+#define  GEN_CFG_MDIO_1_10		BIT(10)
+#define  GEN_CFG_MDIO_POL		BIT(11)
+#define MAC_GEN_MAC_1G_CFG		0x910
+#define MAC_GEN_RGMII_CFG		0x918
+#define  RGMII_SET_1000_SEL		BIT(0)
+#define  RGMII_SET_10_SEL		BIT(4)
+#define  RGMII_ENA_AUTO			BIT(8)
+#define MAC_GEN_RXAUI_CFG		0x930
+#define MAC_GEN_SD_CFG			0x938
+#define MAC_GEN_MDIO_CTRL_1		0x93c	/* hardware lock shared by all ports */
+#define  MDIO_LOCK_TAKEN		BIT(0)
+#define MAC_GEN_XGMII_DFIFO_32_64	0x94c
+#define MAC_GEN_XGMII_DFIFO_64_32	0x954
 #define MAC_GEN_SD_FIFO_CTRL		0x95c
 #define  SD_FIFO_RESET			GENMASK(7, 4)
 #define MAC_GEN_MUX_SEL			0x964
 #define  MUX_SEL_KR_IN			GENMASK_U32(15, 14)
+#define MAC_GEN_CLK_CFG			0x968
+#define MAC_GEN_RGMII_SEL		0x974
+#define MAC_GEN_LED_CFG			0x978
 #define MAC_SGMII_CLK_DIV		0xb08
 
 /* PCI config space of each function */
