@@ -3,17 +3,845 @@
  * Annapurna Labs Alpine integrated Ethernet driver.
  */
 
+#include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include <linux/pci.h>
+#include <linux/rtnetlink.h>
+#include <net/netdev_queues.h>
+#include <net/page_pool/helpers.h>
 #include "al_eth.h"
 #include "al_eth_regs.h"
 
 #define DRV_NAME		"al_eth"
+#define AL_ETH_TX_WAKE_THRESH	(AL_ETH_MAX_TX_DESCS * 2)
+#define AL_ETH_RESET_INTERVAL	(10 * HZ)
+#define AL_ETH_SERVICE_INTERVAL	HZ
+#define AL_ETH_BC_IDX		30
+
+static const u8 al_eth_mask_all[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+struct al_eth_ring_totals {
+	u64 packets;
+	u64 bytes;
+	u64 errors;
+	u64 alloc_fail;
+};
+
+static void al_eth_ring_stat_add(struct al_eth_ring *ring, u64 pkts, u64 bytes)
+{
+	u64_stats_update_begin(&ring->stats.syncp);
+	u64_stats_add(&ring->stats.packets, pkts);
+	u64_stats_add(&ring->stats.bytes, bytes);
+	u64_stats_update_end(&ring->stats.syncp);
+}
+
+static void al_eth_ring_stat_inc(struct al_eth_ring *ring, u64_stats_t *stat)
+{
+	u64_stats_update_begin(&ring->stats.syncp);
+	u64_stats_inc(stat);
+	u64_stats_update_end(&ring->stats.syncp);
+}
+
+static void al_eth_ring_totals(struct al_eth_ring *ring,
+			       struct al_eth_ring_totals *t)
+{
+	struct al_eth_ring_stats *s = &ring->stats;
+	unsigned int start;
+
+	do {
+		start = u64_stats_fetch_begin(&s->syncp);
+		t->packets = u64_stats_read(&s->packets);
+		t->bytes = u64_stats_read(&s->bytes);
+		t->errors = u64_stats_read(&s->errors);
+		t->alloc_fail = u64_stats_read(&s->alloc_fail);
+	} while (u64_stats_fetch_retry(&s->syncp, start));
+}
+
+/* Write a 0 bit to the group's mask-clear register to re-arm the vector. */
+static void al_eth_unmask(struct al_eth_ring *ring, int grp)
+{
+	writel(~BIT(ring->qid), ring->adapter->udma + IOFIC_MAIN +
+	       IOFIC_GRP(grp) + IOFIC_MASK_CLEAR);
+}
+
+static u32 al_eth_ring_advance(struct al_eth_ring *ring)
+{
+	u32 idx = ring->next_to_use;
+
+	WRITE_ONCE(ring->next_to_use, (idx + 1) & ring->mask);
+	if (!ring->next_to_use)
+		ring->ring_id = (ring->ring_id + 1) & 3;
+	return idx;
+}
+
+static u32 al_eth_tx_free(struct al_eth_ring *ring)
+{
+	return (READ_ONCE(ring->next_to_clean) - READ_ONCE(ring->next_to_use) - 1) &
+	       ring->mask;
+}
+
+static void al_eth_tx_unmap(struct device *dev, struct al_eth_tx_buf *buf)
+{
+	if (!buf->len)
+		return;
+	if (buf->is_head)
+		dma_unmap_single(dev, buf->dma, buf->len, DMA_TO_DEVICE);
+	else
+		dma_unmap_page(dev, buf->dma, buf->len, DMA_TO_DEVICE);
+	buf->len = 0;
+}
+
+/* Inside the rate limit, the service task issues the reset later. */
+static void al_eth_schedule_reset(struct al_eth_adapter *adapter)
+{
+	if (jiffies - READ_ONCE(adapter->last_reset) >= AL_ETH_RESET_INTERVAL)
+		schedule_work(&adapter->reset_task);
+	else
+		WRITE_ONCE(adapter->reset_pending, true);
+}
+
+static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	struct al_eth_ring *ring = &adapter->tx_ring[skb_get_queue_mapping(skb)];
+	struct netdev_queue *txq = netdev_get_tx_queue(dev, ring->qid);
+	struct device *ddev = &adapter->pdev->dev;
+	u32 first = ring->next_to_use, idx, flags, len;
+	int nfrags = skb_shinfo(skb)->nr_frags, ndescs, i;
+	struct al_eth_tx_buf *buf;
+	dma_addr_t dma;
+
+	if (skb_put_padto(skb, ETH_ZLEN)) {
+		dev_core_stats_tx_dropped_inc(dev);
+		return NETDEV_TX_OK;
+	}
+	if (nfrags + 1 > AL_ETH_MAX_TX_DESCS && skb_linearize(skb))
+		goto drop;
+	nfrags = skb_shinfo(skb)->nr_frags;
+	ndescs = nfrags + 1;
+	if (unlikely(al_eth_tx_free(ring) < ndescs)) {
+		netif_tx_stop_queue(txq);
+		return NETDEV_TX_BUSY;
+	}
+
+	flags = DESC_FIRST | DESC_INT_EN;
+	for (i = -1; i < nfrags; i++) {
+		if (i < 0) {
+			len = skb_headlen(skb);
+			dma = dma_map_single(ddev, skb->data, len, DMA_TO_DEVICE);
+		} else {
+			const skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
+
+			len = skb_frag_size(frag);
+			dma = skb_frag_dma_map(ddev, frag, 0, len, DMA_TO_DEVICE);
+		}
+		if (dma_mapping_error(ddev, dma))
+			goto unmap;
+
+		idx = ring->next_to_use;
+		buf = &ring->tx_buf[idx];
+		buf->dma = dma;
+		buf->len = len;
+		buf->is_head = i < 0;
+		buf->skb = NULL;
+		if (i == nfrags - 1)
+			flags |= DESC_LAST;
+		ring->desc[idx].len_ctrl = cpu_to_le32(flags | DESC_CONCAT |
+				FIELD_PREP(DESC_RING_ID, ring->ring_id) |
+				FIELD_PREP(DESC_TX_LEN, len));
+		ring->desc[idx].meta_ctrl = 0;
+		ring->desc[idx].buf_ptr = cpu_to_le64(dma);
+		al_eth_ring_advance(ring);
+		flags = 0;
+	}
+
+	buf = &ring->tx_buf[first];
+	buf->skb = skb;
+	buf->ndescs = ndescs;
+	buf->pkts = 1;
+	buf->bytes = skb->len;
+	netdev_tx_sent_queue(txq, buf->bytes);
+	skb_tx_timestamp(skb);
+
+	/* writel orders the descriptor writes before the doorbell. */
+	writel(ndescs, ring->regs + Q_DRTP_INC);
+
+	netif_txq_maybe_stop(txq, al_eth_tx_free(ring), AL_ETH_MAX_TX_DESCS,
+			     AL_ETH_TX_WAKE_THRESH);
+	return NETDEV_TX_OK;
+
+unmap:
+	while (ring->next_to_use != first) {
+		idx = (ring->next_to_use - 1) & ring->mask;
+		WRITE_ONCE(ring->next_to_use, idx);
+		if (idx == ring->mask)
+			ring->ring_id = (ring->ring_id - 1) & 3;
+		al_eth_tx_unmap(ddev, &ring->tx_buf[idx]);
+	}
+drop:
+	dev_kfree_skb_any(skb);
+	dev_core_stats_tx_dropped_inc(dev);
+	return NETDEV_TX_OK;
+}
+
+/* Returns true when the head pointer stopped inside a packet. */
+static bool al_eth_tx_clean(struct al_eth_ring *ring, int budget)
+{
+	struct al_eth_adapter *adapter = ring->adapter;
+	struct netdev_queue *txq = netdev_get_tx_queue(adapter->netdev, ring->qid);
+	u32 head = readl(ring->regs + Q_CRHP) & ring->mask;
+	unsigned int pkts = 0, bytes = 0;
+	u32 ntc = ring->next_to_clean;
+	bool partial = false;
+
+	if (((head - ntc) & ring->mask) >
+	    ((READ_ONCE(ring->next_to_use) - ntc) & ring->mask)) {
+		if (net_ratelimit())
+			netdev_err(adapter->netdev, "TX queue %d: head %u past tail\n",
+				   ring->qid, head);
+		al_eth_schedule_reset(adapter);
+		return false;
+	}
+	while (ntc != head) {
+		struct al_eth_tx_buf *buf = &ring->tx_buf[ntc];
+		struct sk_buff *skb = buf->skb;
+		u32 n = buf->ndescs, i;
+
+		if (!skb || !n) {
+			if (net_ratelimit())
+				netdev_err(adapter->netdev, "TX queue %d: no packet at %u\n",
+					   ring->qid, ntc);
+			al_eth_schedule_reset(adapter);
+			break;
+		}
+		if (((head - ntc) & ring->mask) < n) {
+			partial = true;
+			break;
+		}
+		pkts += buf->pkts;
+		bytes += buf->bytes;
+		for (i = 0; i < n; i++) {
+			al_eth_tx_unmap(&adapter->pdev->dev, &ring->tx_buf[ntc]);
+			ntc = (ntc + 1) & ring->mask;
+		}
+		buf->skb = NULL;
+		napi_consume_skb(skb, budget);
+	}
+	WRITE_ONCE(ring->next_to_clean, ntc);
+
+	al_eth_ring_stat_add(ring, pkts, bytes);
+	netif_txq_completed_wake(txq, pkts, bytes, al_eth_tx_free(ring),
+				 AL_ETH_TX_WAKE_THRESH);
+	return partial;
+}
+
+static int al_eth_tx_poll(struct napi_struct *napi, int budget)
+{
+	struct al_eth_ring *ring = container_of(napi, struct al_eth_ring, napi);
+
+	/* The rest of a packet completes without another interrupt. */
+	if (al_eth_tx_clean(ring, budget))
+		return budget;
+	if (budget && napi_complete_done(napi, 0))
+		al_eth_unmask(ring, IOFIC_GRP_C);
+	return 0;
+}
+
+static int al_eth_rx_refill(struct al_eth_ring *ring, gfp_t gfp)
+{
+	u32 avail = (ring->next_to_clean - ring->next_to_use - 1) &
+		    ring->mask;
+	u32 n;
+
+	for (n = 0; n < avail; n++) {
+		u32 idx = ring->next_to_use;
+		struct page *page = page_pool_alloc_pages(ring->pool, gfp);
+
+		if (!page) {
+			al_eth_ring_stat_inc(ring, &ring->stats.alloc_fail);
+			break;
+		}
+		ring->rx_page[idx] = page;
+		ring->desc[idx].len_ctrl = cpu_to_le32(DESC_INT_EN |
+				FIELD_PREP(DESC_RING_ID, ring->ring_id) |
+				FIELD_PREP(DESC_RX_LEN, AL_ETH_RX_BUF_LEN));
+		ring->desc[idx].meta_ctrl = 0;
+		ring->desc[idx].buf_ptr = cpu_to_le64(page_pool_get_dma_addr(page) +
+						      AL_ETH_RX_HEADROOM);
+		al_eth_ring_advance(ring);
+	}
+	if (n)
+		writel(n, ring->regs + Q_DRTP_INC);
+	return n == avail ? 0 : -ENOMEM;
+}
+
+/* Returns true when the descriptor ends a frame; counts delivered ones. */
+static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
+			  u32 *pkts, u32 *bytes)
+{
+	u32 flags = le32_to_cpu(cd->ctrl_meta);
+	u32 len = le32_to_cpu(cd->len) & DESC_RX_LEN;
+	struct page *page = ring->rx_page[ring->next_to_clean];
+	struct sk_buff *skb = ring->skb;
+	void *va = page_address(page);
+
+	ring->rx_page[ring->next_to_clean] = NULL;
+	ring->next_to_clean = (ring->next_to_clean + 1) & ring->mask;
+	page_pool_dma_sync_for_cpu(ring->pool, page, 0, len);
+
+	if (!skb) {
+		skb = napi_build_skb(va, PAGE_SIZE);
+		if (!skb) {
+			page_pool_put_full_page(ring->pool, page, true);
+			al_eth_ring_stat_inc(ring, &ring->stats.alloc_fail);
+			goto drop_rest;
+		}
+		skb_mark_for_recycle(skb);
+		skb_reserve(skb, AL_ETH_RX_HEADROOM);
+		skb_put(skb, len);
+		ring->skb = skb;
+	} else if (skb_shinfo(skb)->nr_frags < MAX_SKB_FRAGS) {
+		skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags, page,
+				AL_ETH_RX_HEADROOM, len, PAGE_SIZE);
+	} else {
+		page_pool_put_full_page(ring->pool, page, true);
+		dev_kfree_skb_any(skb);
+		ring->skb = NULL;
+		al_eth_ring_stat_inc(ring, &ring->stats.errors);
+		goto drop_rest;
+	}
+
+	if (!(flags & DESC_LAST))
+		return false;
+	ring->skb = NULL;
+	if (flags & (CDESC_ERROR | CDESC_ETH_ERROR)) {
+		dev_kfree_skb_any(skb);
+		al_eth_ring_stat_inc(ring, &ring->stats.errors);
+		return true;
+	}
+
+	*pkts += 1;
+	*bytes += skb->len;
+	skb->protocol = eth_type_trans(skb, ring->adapter->netdev);
+	skb_record_rx_queue(skb, ring->qid);
+	napi_gro_receive(&ring->napi, skb);
+	return true;
+
+drop_rest:
+	if (!(flags & DESC_LAST))
+		ring->skb = ERR_PTR(-ENOMEM);
+	return flags & DESC_LAST;
+}
+
+static int al_eth_rx_poll(struct napi_struct *napi, int budget)
+{
+	struct al_eth_ring *ring = container_of(napi, struct al_eth_ring, napi);
+	u32 done = 0, pkts = 0, bytes = 0;
+
+	if (!budget)
+		return 0;
+	while (done < budget) {
+		struct al_eth_cdesc *cd = &ring->cdesc[ring->cdesc_next];
+		u32 flags = le32_to_cpu(READ_ONCE(cd->ctrl_meta));
+
+		if (FIELD_GET(DESC_RING_ID, flags) != ring->comp_ring_id)
+			break;
+		dma_rmb();
+
+		ring->cdesc_next = (ring->cdesc_next + 1) & ring->mask;
+		if (!ring->cdesc_next)
+			ring->comp_ring_id = (ring->comp_ring_id + 1) & 3;
+
+		if (IS_ERR(ring->skb)) {
+			/* Discard the rest of a frame we could not build. */
+			page_pool_put_full_page(ring->pool,
+						ring->rx_page[ring->next_to_clean],
+						true);
+			ring->rx_page[ring->next_to_clean] = NULL;
+			ring->next_to_clean = (ring->next_to_clean + 1) &
+					      ring->mask;
+			if (flags & DESC_LAST) {
+				ring->skb = NULL;
+				done++;
+			}
+			continue;
+		}
+		if (al_eth_rx_one(ring, cd, &pkts, &bytes))
+			done++;
+	}
+	al_eth_ring_stat_add(ring, pkts, bytes);
+
+	/* An empty ring raises no interrupt: the service task refills it. */
+	if (al_eth_rx_refill(ring, GFP_ATOMIC | __GFP_NOWARN) &&
+	    ring->next_to_use == ring->next_to_clean) {
+		WRITE_ONCE(ring->refill_pending, true);
+		if (net_ratelimit())
+			netdev_warn(ring->adapter->netdev,
+				    "RX queue %d out of buffers\n", ring->qid);
+	}
+	if (done < budget && napi_complete_done(napi, done))
+		al_eth_unmask(ring, IOFIC_GRP_B);
+	return done;
+}
+
+static irqreturn_t al_eth_queue_irq(int irq, void *data)
+{
+	struct al_eth_ring *ring = data;
+
+	WRITE_ONCE(ring->irqs, ring->irqs + 1);
+	napi_schedule_irqoff(&ring->napi);
+	return IRQ_HANDLED;
+}
+
+static void al_eth_check_udma(struct al_eth_adapter *adapter)
+{
+	u32 m2s, s2m;
+
+	al_eth_udma_errors(adapter, &m2s, &s2m);
+	if (!m2s && !s2m)
+		return;
+	if (net_ratelimit())
+		netdev_err(adapter->netdev, "UDMA error: TX %#x RX %#x\n",
+			   m2s, s2m);
+	al_eth_schedule_reset(adapter);
+}
+
+static irqreturn_t al_eth_mgmt_irq(int irq, void *data)
+{
+	struct al_eth_adapter *adapter = data;
+
+	al_eth_check_udma(adapter);
+	writel(~IOFIC_A_GRP_D_SUM, adapter->udma + IOFIC_MAIN +
+	       IOFIC_GRP(IOFIC_GRP_A) + IOFIC_MASK_CLEAR);
+	return IRQ_HANDLED;
+}
+
+static void al_eth_free_rings(struct al_eth_adapter *adapter)
+{
+	struct device *dev = &adapter->pdev->dev;
+	int q, i;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *tx = &adapter->tx_ring[q];
+		struct al_eth_ring *rx = &adapter->rx_ring[q];
+
+		if (tx->tx_buf) {
+			for (i = 0; i < AL_ETH_TX_RING_SIZE; i++) {
+				al_eth_tx_unmap(dev, &tx->tx_buf[i]);
+				dev_kfree_skb_any(tx->tx_buf[i].skb);
+			}
+			netdev_tx_reset_queue(netdev_get_tx_queue(adapter->netdev, q));
+		}
+		kfree(tx->tx_buf);
+		tx->tx_buf = NULL;
+		if (tx->desc)
+			dma_free_coherent(dev, AL_ETH_TX_RING_SIZE *
+					  sizeof(struct al_eth_desc),
+					  tx->desc, tx->desc_dma);
+		tx->desc = NULL;
+
+		if (rx->rx_page) {
+			for (i = 0; i < AL_ETH_RX_RING_SIZE; i++)
+				if (rx->rx_page[i])
+					page_pool_put_full_page(rx->pool,
+								rx->rx_page[i],
+								false);
+		}
+		if (!IS_ERR_OR_NULL(rx->skb))
+			dev_kfree_skb_any(rx->skb);
+		rx->skb = NULL;
+		kfree(rx->rx_page);
+		rx->rx_page = NULL;
+		if (rx->pool)
+			page_pool_destroy(rx->pool);
+		rx->pool = NULL;
+		if (rx->desc)
+			dma_free_coherent(dev, AL_ETH_RX_RING_SIZE *
+					  sizeof(struct al_eth_desc),
+					  rx->desc, rx->desc_dma);
+		rx->desc = NULL;
+		if (rx->cdesc)
+			dma_free_coherent(dev, AL_ETH_RX_RING_SIZE *
+					  sizeof(struct al_eth_cdesc),
+					  rx->cdesc, rx->cdesc_dma);
+		rx->cdesc = NULL;
+	}
+}
+
+static void al_eth_ring_reset(struct al_eth_ring *ring)
+{
+	ring->next_to_use = 0;
+	ring->next_to_clean = 0;
+	ring->ring_id = 1;
+	ring->comp_ring_id = 1;
+}
+
+static int al_eth_alloc_rings(struct al_eth_adapter *adapter)
+{
+	struct device *dev = &adapter->pdev->dev;
+	int q;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *tx = &adapter->tx_ring[q];
+		struct al_eth_ring *rx = &adapter->rx_ring[q];
+		struct page_pool_params pp = {
+			.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
+			.pool_size = AL_ETH_RX_RING_SIZE,
+			.nid = NUMA_NO_NODE,
+			.dev = dev,
+			.napi = &rx->napi,
+			.netdev = adapter->netdev,
+			.queue_idx = q,
+			.dma_dir = DMA_FROM_DEVICE,
+			.offset = AL_ETH_RX_HEADROOM,
+			.max_len = AL_ETH_RX_BUF_LEN,
+		};
+
+		al_eth_ring_reset(tx);
+		al_eth_ring_reset(rx);
+		tx->mask = AL_ETH_TX_RING_SIZE - 1;
+		rx->mask = AL_ETH_RX_RING_SIZE - 1;
+		rx->cdesc_next = 0;
+
+		tx->tx_buf = kcalloc(AL_ETH_TX_RING_SIZE, sizeof(*tx->tx_buf),
+				     GFP_KERNEL);
+		tx->desc = dma_alloc_coherent(dev, AL_ETH_TX_RING_SIZE *
+					      sizeof(struct al_eth_desc),
+					      &tx->desc_dma, GFP_KERNEL);
+		rx->rx_page = kcalloc(AL_ETH_RX_RING_SIZE, sizeof(*rx->rx_page),
+				      GFP_KERNEL);
+		rx->desc = dma_alloc_coherent(dev, AL_ETH_RX_RING_SIZE *
+					      sizeof(struct al_eth_desc),
+					      &rx->desc_dma, GFP_KERNEL);
+		rx->cdesc = dma_alloc_coherent(dev, AL_ETH_RX_RING_SIZE *
+					       sizeof(struct al_eth_cdesc),
+					       &rx->cdesc_dma, GFP_KERNEL);
+		if (!tx->tx_buf || !tx->desc || !rx->rx_page || !rx->desc ||
+		    !rx->cdesc)
+			goto err;
+		rx->pool = page_pool_create(&pp);
+		if (IS_ERR(rx->pool)) {
+			rx->pool = NULL;
+			goto err;
+		}
+	}
+	return 0;
+err:
+	al_eth_free_rings(adapter);
+	return -ENOMEM;
+}
+
+static int al_eth_request_queue_irq(struct al_eth_ring *ring, int vec, bool rx)
+{
+	struct al_eth_adapter *adapter = ring->adapter;
+	int irq = pci_irq_vector(adapter->pdev, vec);
+	int ret;
+
+	snprintf(ring->irq_name, sizeof(ring->irq_name), "%s-%s%d",
+		 netdev_name(adapter->netdev), rx ? "rx" : "tx", ring->qid);
+	ret = request_irq(irq, al_eth_queue_irq, 0, ring->irq_name, ring);
+	if (!ret)
+		netif_napi_set_irq(&ring->napi, irq);
+	return ret;
+}
+
+static void al_eth_free_queue_irq(struct al_eth_ring *ring, int vec)
+{
+	netif_napi_set_irq(&ring->napi, -1);
+	free_irq(pci_irq_vector(ring->adapter->pdev, vec), ring);
+}
+
+static void al_eth_free_irqs(struct al_eth_adapter *adapter)
+{
+	int q;
+
+	free_irq(pci_irq_vector(adapter->pdev, AL_ETH_MSIX_MGMT), adapter);
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		al_eth_free_queue_irq(&adapter->rx_ring[q], AL_ETH_MSIX_RX(q));
+		al_eth_free_queue_irq(&adapter->tx_ring[q], AL_ETH_MSIX_TX(q));
+	}
+}
+
+static int al_eth_request_irqs(struct al_eth_adapter *adapter)
+{
+	int q, ret;
+
+	snprintf(adapter->irq_name, sizeof(adapter->irq_name), "%s-mgmt",
+		 netdev_name(adapter->netdev));
+	ret = request_irq(pci_irq_vector(adapter->pdev, AL_ETH_MSIX_MGMT),
+			  al_eth_mgmt_irq, 0, adapter->irq_name, adapter);
+	if (ret)
+		return ret;
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		ret = al_eth_request_queue_irq(&adapter->rx_ring[q],
+					       AL_ETH_MSIX_RX(q), true);
+		if (ret)
+			goto err;
+		ret = al_eth_request_queue_irq(&adapter->tx_ring[q],
+					       AL_ETH_MSIX_TX(q), false);
+		if (ret) {
+			al_eth_free_queue_irq(&adapter->rx_ring[q],
+					      AL_ETH_MSIX_RX(q));
+			goto err;
+		}
+	}
+	return 0;
+err:
+	while (--q >= 0) {
+		al_eth_free_queue_irq(&adapter->rx_ring[q], AL_ETH_MSIX_RX(q));
+		al_eth_free_queue_irq(&adapter->tx_ring[q], AL_ETH_MSIX_TX(q));
+	}
+	free_irq(pci_irq_vector(adapter->pdev, AL_ETH_MSIX_MGMT), adapter);
+	return ret;
+}
+
+static void al_eth_napi_enable(struct al_eth_adapter *adapter, bool enable)
+{
+	int q;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		if (enable) {
+			napi_enable(&adapter->rx_ring[q].napi);
+			napi_enable(&adapter->tx_ring[q].napi);
+		} else {
+			napi_disable(&adapter->rx_ring[q].napi);
+			napi_disable(&adapter->tx_ring[q].napi);
+		}
+	}
+}
+
+/* A vector masked with no poll pending, for two checks running, never fires. */
+static void al_eth_check_stall(struct al_eth_ring *ring, int grp)
+{
+	struct al_eth_adapter *adapter = ring->adapter;
+	u32 mask = readl(adapter->udma + IOFIC_MAIN + IOFIC_GRP(grp) +
+			 IOFIC_MASK);
+	u32 irqs = READ_ONCE(ring->irqs);
+	bool stuck = (mask & BIT(ring->qid)) && irqs == ring->irqs_seen &&
+		     !napi_is_scheduled(&ring->napi);
+
+	ring->irqs_seen = irqs;
+	if (!stuck || !ring->stall_seen) {
+		ring->stall_seen = stuck;
+		return;
+	}
+	ring->stall_seen = false;
+	netdev_warn(adapter->netdev, "%s queue %d stalled, polling\n",
+		    grp == IOFIC_GRP_B ? "RX" : "TX", ring->qid);
+	napi_schedule(&ring->napi);
+}
+
+static void al_eth_service_task(struct work_struct *work)
+{
+	struct al_eth_adapter *adapter =
+		container_of(to_delayed_work(work), struct al_eth_adapter,
+			     service_task);
+	unsigned long delay = AL_ETH_SERVICE_INTERVAL;
+	int q;
+
+	al_eth_check_udma(adapter);
+	if (al_eth_udma_aborted(adapter)) {
+		if (net_ratelimit())
+			netdev_err(adapter->netdev, "UDMA aborted\n");
+		al_eth_schedule_reset(adapter);
+	}
+	if (READ_ONCE(adapter->reset_pending) &&
+	    jiffies - READ_ONCE(adapter->last_reset) >= AL_ETH_RESET_INTERVAL) {
+		WRITE_ONCE(adapter->reset_pending, false);
+		schedule_work(&adapter->reset_task);
+	}
+	local_bh_disable();
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *rx = &adapter->rx_ring[q];
+
+		al_eth_check_stall(rx, IOFIC_GRP_B);
+		al_eth_check_stall(&adapter->tx_ring[q], IOFIC_GRP_C);
+		if (READ_ONCE(rx->refill_pending)) {
+			WRITE_ONCE(rx->refill_pending, false);
+			napi_schedule(&rx->napi);
+			delay = HZ / 10;
+		}
+	}
+	local_bh_enable();
+	schedule_delayed_work(&adapter->service_task, delay);
+}
+
+static int al_eth_up(struct al_eth_adapter *adapter)
+{
+	struct net_device *dev = adapter->netdev;
+	int q, ret;
+
+	ret = al_eth_alloc_rings(adapter);
+	if (ret)
+		return ret;
+	al_eth_flr(adapter);
+	ret = al_eth_hw_init(adapter);
+	if (ret)
+		goto err_rings;
+
+	al_eth_mac_table_set(adapter, 0, dev->dev_addr, al_eth_mask_all, true);
+	al_eth_mac_table_set(adapter, AL_ETH_BC_IDX, dev->broadcast,
+			     al_eth_mask_all, true);
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *rx = &adapter->rx_ring[q];
+
+		al_eth_tx_queue_init(&adapter->tx_ring[q]);
+		al_eth_rx_queue_init(rx);
+		al_eth_rx_refill(rx, GFP_KERNEL);
+		rx->refill_pending = rx->next_to_use == rx->next_to_clean;
+		rx->irqs_seen = rx->irqs;
+		rx->stall_seen = false;
+		adapter->tx_ring[q].irqs_seen = adapter->tx_ring[q].irqs;
+		adapter->tx_ring[q].stall_seen = false;
+	}
+	adapter->reset_pending = false;
+
+	al_eth_irq_config(adapter);
+	ret = al_eth_request_irqs(adapter);
+	if (ret)
+		goto err_hw;
+	al_eth_napi_enable(adapter, true);
+	al_eth_irq_unmask_all(adapter);
+	adapter->up = true;
+	al_eth_mac_start(adapter);
+	phylink_start(adapter->phylink);
+	netif_tx_start_all_queues(dev);
+	schedule_delayed_work(&adapter->service_task, AL_ETH_SERVICE_INTERVAL);
+	return 0;
+
+err_hw:
+	al_eth_hw_stop(adapter);
+err_rings:
+	al_eth_free_rings(adapter);
+	return ret;
+}
+
+static void al_eth_down(struct al_eth_adapter *adapter)
+{
+	struct pci_dev *pdev = adapter->pdev;
+	int q;
+
+	if (!adapter->up)
+		return;
+	adapter->up = false;
+	cancel_delayed_work_sync(&adapter->service_task);
+	phylink_stop(adapter->phylink);
+	netif_tx_disable(adapter->netdev);
+	al_eth_napi_enable(adapter, false);
+	al_eth_irq_mask_all(adapter);
+	synchronize_irq(pci_irq_vector(pdev, AL_ETH_MSIX_MGMT));
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		synchronize_irq(pci_irq_vector(pdev, AL_ETH_MSIX_RX(q)));
+		synchronize_irq(pci_irq_vector(pdev, AL_ETH_MSIX_TX(q)));
+	}
+	al_eth_hw_stop(adapter);
+	al_eth_free_irqs(adapter);
+	al_eth_free_rings(adapter);
+}
+
+static int al_eth_open(struct net_device *dev)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	int ret;
+
+	ret = phylink_of_phy_connect(adapter->phylink,
+				     adapter->pdev->dev.of_node, 0);
+	if (ret) {
+		netdev_err(dev, "cannot connect PHY: %d\n", ret);
+		return ret;
+	}
+	ret = al_eth_up(adapter);
+	if (ret)
+		phylink_disconnect_phy(adapter->phylink);
+	return ret;
+}
+
+static int al_eth_stop(struct net_device *dev)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	al_eth_down(adapter);
+	phylink_disconnect_phy(adapter->phylink);
+	return 0;
+}
+
+/* A failed restart leaves the port down; closing it then only drops the PHY. */
+static void al_eth_reset_task(struct work_struct *work)
+{
+	struct al_eth_adapter *adapter =
+		container_of(work, struct al_eth_adapter, reset_task);
+
+	rtnl_lock();
+	if (netif_running(adapter->netdev) && adapter->up) {
+		WRITE_ONCE(adapter->last_reset, jiffies);
+		netdev_warn(adapter->netdev, "resetting\n");
+		al_eth_down(adapter);
+		if (al_eth_up(adapter))
+			dev_close(adapter->netdev);
+	}
+	rtnl_unlock();
+}
+
+static void al_eth_tx_timeout(struct net_device *dev, unsigned int txqueue)
+{
+	al_eth_schedule_reset(netdev_priv(dev));
+}
+
+static int al_eth_change_mtu(struct net_device *dev, int mtu)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	WRITE_ONCE(dev->mtu, mtu);
+	if (netif_running(dev))
+		al_eth_set_frame_len(adapter, mtu);
+	return 0;
+}
+
+static void al_eth_get_stats64(struct net_device *dev,
+			       struct rtnl_link_stats64 *s)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	struct al_eth_ring_totals t;
+	int q;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		al_eth_ring_totals(&adapter->tx_ring[q], &t);
+		s->tx_packets += t.packets;
+		s->tx_bytes += t.bytes;
+
+		al_eth_ring_totals(&adapter->rx_ring[q], &t);
+		s->rx_packets += t.packets;
+		s->rx_bytes += t.bytes;
+		s->rx_errors += t.errors;
+		s->rx_dropped += t.alloc_fail;
+	}
+}
+
+static int al_eth_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+
+	return phylink_mii_ioctl(adapter->phylink, ifr, cmd);
+}
+
+static const struct net_device_ops al_eth_netdev_ops = {
+	.ndo_open		= al_eth_open,
+	.ndo_stop		= al_eth_stop,
+	.ndo_start_xmit		= al_eth_start_xmit,
+	.ndo_validate_addr	= eth_validate_addr,
+	.ndo_change_mtu		= al_eth_change_mtu,
+	.ndo_tx_timeout		= al_eth_tx_timeout,
+	.ndo_get_stats64	= al_eth_get_stats64,
+	.ndo_eth_ioctl		= al_eth_ioctl,
+};
 
 static struct al_eth_adapter *to_adapter(struct phylink_config *config)
 {
@@ -100,11 +928,34 @@ static int al_eth_link_phy_owner(struct al_eth_adapter *adapter)
 	return ret;
 }
 
+static void al_eth_rings_init(struct al_eth_adapter *adapter)
+{
+	struct net_device *dev = adapter->netdev;
+	int q;
+
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		struct al_eth_ring *tx = &adapter->tx_ring[q];
+		struct al_eth_ring *rx = &adapter->rx_ring[q];
+
+		tx->adapter = adapter;
+		tx->qid = q;
+		tx->regs = adapter->udma + UDMA_M2S + UDMA_Q(q);
+		u64_stats_init(&tx->stats.syncp);
+		netif_napi_add_tx(dev, &tx->napi, al_eth_tx_poll);
+		rx->adapter = adapter;
+		rx->qid = q;
+		rx->regs = adapter->udma + UDMA_S2M + UDMA_Q(q);
+		u64_stats_init(&rx->stats.syncp);
+		netif_napi_add(dev, &rx->napi, al_eth_rx_poll);
+	}
+}
+
 static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct device_node *np = pdev->dev.of_node, *mdio_np;
 	struct al_eth_adapter *adapter;
 	struct net_device *dev;
+	u8 hw_addr[ETH_ALEN];
 	int ret;
 
 	if (!np)
@@ -140,10 +991,26 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	adapter->ec = pcim_iomap_region(pdev, 4, DRV_NAME);
 	if (IS_ERR(adapter->ec))
 		return PTR_ERR(adapter->ec);
+	INIT_WORK(&adapter->reset_task, al_eth_reset_task);
+	INIT_DELAYED_WORK(&adapter->service_task, al_eth_service_task);
+	adapter->last_reset = jiffies - AL_ETH_RESET_INTERVAL;
+	netdev_rss_key_fill(adapter->rss_key, sizeof(adapter->rss_key));
 
 	ret = of_get_phy_mode(np, &adapter->phy_mode);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "no phy-connection-type\n");
+
+	/* The bootloader leaves the address in the MAC table; the FLR clears it. */
+	al_eth_get_hw_addr(adapter, hw_addr);
+	ret = of_get_ethdev_address(np, dev);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+	if (ret) {
+		if (is_valid_ether_addr(hw_addr))
+			eth_hw_addr_set(dev, hw_addr);
+		else
+			eth_hw_addr_random(dev);
+	}
 
 	mdio_np = of_get_available_child_by_name(np, "mdio");
 	if (!mdio_np) {
@@ -169,10 +1036,23 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 			return ret;
 	}
 
+	dev->netdev_ops = &al_eth_netdev_ops;
+	dev->watchdog_timeo = 5 * HZ;
+	dev->min_mtu = ETH_MIN_MTU;
+	dev->max_mtu = AL_ETH_MAX_FRAME - ETH_HLEN - ETH_FCS_LEN - VLAN_HLEN;
+	dev->hw_features = NETIF_F_SG;
+	dev->features = dev->hw_features | NETIF_F_HIGHDMA;
+	/* Tagged frames get no offloads: the parser path takes untagged ones. */
+	dev->vlan_features = NETIF_F_SG | NETIF_F_HIGHDMA;
+	al_eth_rings_init(adapter);
+
 	ret = al_eth_phylink_create(adapter);
 	if (ret)
 		return ret;
-	return 0;
+	ret = register_netdev(dev);
+	if (ret)
+		phylink_destroy(adapter->phylink);
+	return ret;
 }
 
 static void al_eth_remove(struct pci_dev *pdev)
@@ -180,7 +1060,21 @@ static void al_eth_remove(struct pci_dev *pdev)
 	struct net_device *dev = pci_get_drvdata(pdev);
 	struct al_eth_adapter *adapter = netdev_priv(dev);
 
+	unregister_netdev(dev);
+	cancel_work_sync(&adapter->reset_task);
 	phylink_destroy(adapter->phylink);
+}
+
+/* Stop DMA before the next kernel or firmware takes over the memory. */
+static void al_eth_shutdown(struct pci_dev *pdev)
+{
+	struct net_device *dev = pci_get_drvdata(pdev);
+
+	rtnl_lock();
+	netif_device_detach(dev);
+	if (netif_running(dev))
+		dev_close(dev);
+	rtnl_unlock();
 }
 
 static const struct pci_device_id al_eth_pci_tbl[] = {
@@ -195,6 +1089,7 @@ static struct pci_driver al_eth_driver = {
 	.id_table	= al_eth_pci_tbl,
 	.probe		= al_eth_probe,
 	.remove		= al_eth_remove,
+	.shutdown	= al_eth_shutdown,
 };
 module_pci_driver(al_eth_driver);
 

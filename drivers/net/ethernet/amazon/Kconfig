@@ -33,6 +33,7 @@ config AL_ETH
 	depends on PCI_MSI && (ARCH_ALPINE || COMPILE_TEST)
 	depends on OF
 	select PHYLINK
+	select PAGE_POOL
 	help
 	  This driver supports the Ethernet controllers integrated in
 	  Annapurna Labs Alpine SoCs.

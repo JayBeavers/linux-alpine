@@ -14,6 +14,7 @@
 
 #define UDMA_STATE			0x200
 #define  UDMA_STATE_FIELDS		0x3333	/* 0 in each field is idle */
+#define  UDMA_STATE_ABORT		0x2222	/* a field reading 2 */
 #define UDMA_CHANGE_STATE		0x204
 #define  UDMA_CHANGE_NORMAL		BIT(0)
 #define  UDMA_CHANGE_DIS		BIT(1)
@@ -48,6 +49,30 @@
 #define Q_CFG				0x20
 #define  Q_CFG_EN_PREF			BIT(16)
 #define  Q_CFG_EN_STREAM		BIT(17)	/* EN_SCHEDULING on M2S */
+#define Q_STATUS			0x24
+#define  Q_STATUS_PREFETCH		BIT(28)
+#define  Q_STATUS_BUSY			BIT(29)	/* scheduler or RX */
+#define Q_DRBP_LOW			0x28
+#define Q_DRBP_HIGH			0x2c
+#define Q_DRL				0x30
+#define Q_DRTP_INC			0x38
+#define Q_DCP				0x40
+#define Q_CRBP_LOW			0x44
+#define Q_CRBP_HIGH			0x48
+#define Q_CRHP				0x4c
+#define  Q_PTR_OFFSET			GENMASK(23, 0)
+#define M2S_Q_RLIMIT_MASK		0x74
+#define M2S_Q_DWRR_CFG_3		0x88
+#define  M2S_Q_DWRR_WEIGHT		GENMASK(7, 0)
+#define  M2S_RLIMIT_INTERNAL_PAUSE_DMB	BIT(2)
+#define M2S_Q_COMP_CFG			0xa0
+#define M2S_Q_SW_CTRL			0xb0
+#define S2M_Q_COMP_CFG			0x54
+#define S2M_Q_COMP_CFG_2		0x58
+#define S2M_Q_SW_CTRL			0x64
+#define  Q_COMP_EN_RING_UPDATE		BIT(0)
+#define  Q_COMP_DIS_COAL		BIT(1)
+#define  Q_SW_CTRL_RST_Q		BIT(8)
 
 /* Interrupt controllers in the UDMA BAR */
 #define IOFIC_MAIN			0x1c000
@@ -83,9 +108,70 @@
 #define AL_ETH_MSIX_TX(q)		(7 + (q))
 #define AL_ETH_MSIX_VECS		11
 
+/* Descriptors */
+#define DESC_CONCAT			BIT(31)
+#define DESC_INT_EN			BIT(28)
+#define DESC_LAST			BIT(27)
+#define DESC_FIRST			BIT(26)
+#define DESC_RING_ID			GENMASK(25, 24)
+#define DESC_TX_LEN			GENMASK(19, 0)
+#define DESC_RX_LEN			GENMASK(15, 0)
+
+#define CDESC_ERROR			BIT(31)
+#define CDESC_ETH_ERROR			BIT(16)
+
 /* Ethernet controller (BAR4) */
+#define EC_GEN_EN			0x084
+#define EC_GEN_FIFO_EN			0x088
+#define EC_GEN_EN_EXT			0x098
+#define  EC_EN_EXT_CACHE_WORD_SPLIT	BIT(20)
+#define EC_MAC_GEN			0x0c0
+#define  EC_MAC_GEN_SWAP_INPUT		BIT(0)
 #define EC_MAC_MIN_PKT			0x0c4
 #define EC_MAC_MAX_PKT			0x0c8
+#define EC_EPE(n)			(0x180 + (n) * 0x40)
+#define  EPE_ACT_TABLE_ADDR		0x04
+#define  EPE_ACT_DATA(i)		(0x08 + (i) * 4)	/* i = 0..5 */
+#define  EPE_RES_DEF			0x20
+#define  EPE_RES_IN			0x24
+#define EC_EPE_H8_HDR_LEN		0x2a0
+#define EC_EPE_P(i)			(0x300 + (i) * 0x1c)
+#define EC_MSP_C(i)			(0x17c0 + (i) * 0x1c)
+#define  EPE_P_DATA			0x0
+#define  EPE_P_MASK			0x4
+#define  EPE_P_CTRL			0x8
+#define EC_RFW_THASH_CFG_1		0x700	/* 0: Toeplitz, tuples as received */
+#define EC_RFW_META			0x718
+#define  RFW_META_L3_LEN_CALC		BIT(4)
+#define EC_RFW_THASH_ADDR		0x720
+#define EC_RFW_THASH_DATA		0x724
+#define  THASH_QUEUE			GENMASK(5, 4)
+#define EC_RFW_VID_ADDR			0x730
+#define EC_RFW_VID_DATA			0x734
+#define EC_RFW_PBITS_ADDR		0x738
+#define EC_RFW_PBITS_DATA		0x73c
+#define EC_RFW_FSM_ADDR			0x75c
+#define EC_RFW_FSM_DATA			0x760
+#define EC_RFW_CHECKSUM			0x778
+#define  RFW_CHECKSUM_HDR_SEL		BIT(1)
+#define EC_RFW_CTRL_TABLE_DEF		0x7ac
+#define  CTRL_DEF_RSS			0x131c	/* queue by thash, UDMA by MAC table */
+#define EC_RFW_HASH_KEY(i)		(0x800 + (i) * 4)
+#define EC_RFW_PRIO_QUEUE(i)		(0x828 + (i) * 4)
+#define EC_RFW_DEFAULT_OPT_1		0x848
+#define EC_FWD_MAC(i)			(0x868 + (i) * 0x14)
+#define  FWD_MAC_DATA_L			0x00
+#define  FWD_MAC_DATA_H			0x04
+#define  FWD_MAC_MASK_L			0x08
+#define  FWD_MAC_MASK_H			0x0c
+#define  FWD_MAC_CTRL			0x10
+#define  FWD_MAC_DROP			BIT(0)
+#define  FWD_MAC_UDMA0			BIT(3)
+#define  FWD_MAC_RX_VALID		BIT(15)
+#define EC_TFW_UDMA0_FWD_DEC		0xc70
+#define EC_TMI_TX_CFG			0xcc0
+#define  TMI_SWAP_BYTES			BIT(0)
+#define  TMI_EN_FWD_TO_RX		BIT(1)
 #define EC_EFC_EC_PAUSE			0xcd0
 #define EC_EFC_EC_XOFF			0xcd4
 #define  EFC_XOFF_GEN			BIT(8)
@@ -94,6 +180,13 @@
 #define EC_EFC_XOFF_TIMER_1G		0xcec
 #define EC_FC_UDMA_Q_PAUSE(u)		(0xd00 + (u) * 0x80)
 #define EC_FC_UDMA_Q_XOFF(u)		(0xd44 + (u) * 0x80)
+#define EC_TSO_IN_CFG			0xb00
+#define  TSO_IN_CFG_PAD			GENMASK(14, 8)
+#define EC_TSO_CACHE_ADDR		0xb04
+#define EC_TSO_CACHE_DATA(i)		(0xb08 + (i) * 4)	/* i = 0..3 */
+#define EC_TSO_CFG_ADD_0		0xb24
+#define  TSO_MSS_SEL			BIT(0)
+#define EC_TSO_CFG_TUNNEL		0xb28
 
 /* MAC (BAR2) */
 #define MAC_SCRATCH_1G			0x004	/* bootloader board parameters */

@@ -7,17 +7,80 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
 #include <linux/iopoll.h>
 #include <linux/of_mdio.h>
 #include <linux/pci.h>
+#include <linux/unaligned.h>
 #include "al_eth.h"
 #include "al_eth_regs.h"
 
 #define AL_ETH_REF_CLK_KHZ	375000
+#define AL_ETH_THASH_ENTRIES	256
+#define AL_ETH_FSM_ENTRIES	128
+#define S2M_COAL_SB_CLOCKS	200
 #define MOD_RES_TICKS		15
 #define MOD_RX_INTERVAL		7
 #define MOD_TX_INTERVAL		13
+
+static const u32 al_eth_epe_p[][3] = {
+	{ 0x0, 0x0, 0x0 },
+	{ 0x0, 0x0, 0x1 },
+	{ 0x0, 0x0, 0x2 },
+	{ 0x0, 0x0, 0x3 },
+	{ 0x18100, 0xFFFFF, 0x80000004 },
+	{ 0x188A8, 0xFFFFF, 0x80000005 },
+	{ 0x99100, 0xFFFFF, 0x80000006 },
+	{ 0x98100, 0xFFFFF, 0x80000007 },
+	{ 0x10800, 0x7FFFF, 0x80000008 },
+	{ 0x20000, 0x73FFF, 0x80000009 },
+	{ 0x20000, 0x70000, 0x8000000A },
+	{ 0x186DD, 0x7FFFF, 0x8000000B },
+	{ 0x30600, 0x7FF00, 0x8000000C },
+	{ 0x31100, 0x7FF00, 0x8000000D },
+	{ 0x32F00, 0x7FF00, 0x8000000E },
+	{ 0x32900, 0x7FF00, 0x8000000F },
+	{ 0x105DC, 0x7FFFF, 0x80010010 },
+	{ 0x188E5, 0x7FFFF, 0x80000011 },
+	{ 0x72000, 0x72000, 0x80000012 },
+	{ 0x70000, 0x72000, 0x80000013 },
+	{ 0x46558, 0x7FFFF, 0x80000001 },
+	{ 0x18906, 0x7FFFF, 0x80000015 },
+	{ 0x18915, 0x7FFFF, 0x80000016 },
+	{ 0x31B00, 0x7FF00, 0x80000017 },
+	{ 0x30400, 0x7FF00, 0x80000018 },
+	{ 0x0, 0x0, 0x8000001F },
+};
+
+static const u32 al_eth_epe_act[][6] = {
+	{ 0x2800000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
+	{ 0x280004C, 0x746000, 0xA46030, 0xE00000, 0x2, 0x400000 },
+	{ 0x2800054, 0x746000, 0xA46030, 0x1600000, 0x2, 0x400000 },
+	{ 0x280005C, 0x746000, 0xA46030, 0x1E00000, 0x2, 0x400000 },
+	{ 0x2800042, 0xD42000, 0x0, 0x400000, 0x1010412, 0x400000 },
+	{ 0x2800042, 0xD42000, 0x0, 0x400000, 0x1010412, 0x400000 },
+	{ 0x2800042, 0xE42000, 0x0, 0x400000, 0x2020002, 0x400000 },
+	{ 0x2800042, 0xE42000, 0x0, 0x400000, 0x2020002, 0x400000 },
+	{ 0x280B046, 0x0, 0x6C1008, 0x0, 0x4, 0x406800 },
+	{ 0x2800049, 0xF44060, 0x1744080, 0x14404, 0x6, 0x400011 },
+	{ 0x2015049, 0xF44060, 0x1744080, 0x14404, 0x8080007, 0x400011 },
+	{ 0x280B046, 0xF60040, 0x6C1004, 0x2800000, 0x6, 0x406811 },
+	{ 0x2815042, 0x1F42000, 0x2042010, 0x1414460, 0x10100009, 0x40B800 },
+	{ 0x2815042, 0x1F42000, 0x2042010, 0x800000, 0x10100009, 0x40B800 },
+	{ 0x280B042, 0x0, 0x0, 0x430400, 0x4040009, 0x0 },
+	{ 0x2815580, 0x0, 0x0, 0x0, 0x4040005, 0x0 },
+	{ 0x280B000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
+	{ 0x2800040, 0x174E000, 0x0, 0x0, 0xE, 0x406800 },
+	{ 0x280B000, 0x0, 0x0, 0x600000, 0x1, 0x406800 },
+	{ 0x280B000, 0x0, 0x0, 0xE00000, 0x1, 0x406800 },
+	{ 0x2800000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
+	{ 0x280B046, 0x0, 0x0, 0x2800000, 0x7, 0x400000 },
+	{ 0x280B046, 0xF60040, 0x6C1004, 0x2800000, 0x6, 0x406811 },
+	{ 0x2815042, 0x1F43028, 0x2000000, 0xC00000, 0x10100009, 0x40B800 },
+	{ 0x2815400, 0x0, 0x0, 0x0, 0x4040005, 0x0 },
+	{ 0x2800000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
+};
 
 static void al_rmw(void __iomem *reg, u32 clear, u32 set)
 {
@@ -185,6 +248,102 @@ static int al_eth_udma_init(struct al_eth_adapter *adapter)
 	return 0;
 }
 
+static void al_eth_epe_init(struct al_eth_adapter *adapter)
+{
+	void __iomem *ec = adapter->ec;
+	int i, j, e;
+
+	for (i = 0; i < ARRAY_SIZE(al_eth_epe_p); i++) {
+		writel(al_eth_epe_p[i][0], ec + EC_EPE_P(i) + EPE_P_DATA);
+		writel(al_eth_epe_p[i][1], ec + EC_EPE_P(i) + EPE_P_MASK);
+		writel(al_eth_epe_p[i][2], ec + EC_EPE_P(i) + EPE_P_CTRL);
+		writel(al_eth_epe_p[i][0], ec + EC_MSP_C(i) + EPE_P_DATA);
+		writel(al_eth_epe_p[i][1], ec + EC_MSP_C(i) + EPE_P_MASK);
+		writel(al_eth_epe_p[i][2], ec + EC_MSP_C(i) + EPE_P_CTRL);
+		/* Data word 0 commits the entry, so it goes last. */
+		for (e = 0; e < 2; e++) {
+			writel(i, ec + EC_EPE(e) + EPE_ACT_TABLE_ADDR);
+			for (j = 5; j >= 0; j--)
+				writel(al_eth_epe_act[i][j],
+				       ec + EC_EPE(e) + EPE_ACT_DATA(j));
+		}
+	}
+	writel(0x08000080, ec + EC_EPE(0) + EPE_RES_DEF);
+	writel(0x7, ec + EC_EPE(0) + EPE_RES_IN);
+	writel(0x08000080, ec + EC_EPE(1) + EPE_RES_DEF);
+	writel(0, ec + EC_EPE(1) + EPE_RES_IN);
+	writel(0x00040004, ec + EC_EPE_H8_HDR_LEN);
+	writel(RFW_META_L3_LEN_CALC, ec + EC_RFW_META);
+	writel(RFW_CHECKSUM_HDR_SEL, ec + EC_RFW_CHECKSUM);
+}
+
+static void al_eth_ec_init(struct al_eth_adapter *adapter)
+{
+	void __iomem *ec = adapter->ec;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		writel(i, ec + EC_TSO_CACHE_ADDR);
+		writel(0, ec + EC_TSO_CACHE_DATA(0));
+		writel(0, ec + EC_TSO_CACHE_DATA(1));
+		writel(0, ec + EC_TSO_CACHE_DATA(2));
+		writel(0, ec + EC_TSO_CACHE_DATA(3));
+	}
+	writel(~0, ec + EC_GEN_EN);
+	writel(~0, ec + EC_GEN_FIFO_EN);
+	al_rmw(ec + EC_GEN_EN_EXT, 0, EC_EN_EXT_CACHE_WORD_SPLIT);
+	writel(TSO_MSS_SEL, ec + EC_TSO_CFG_ADD_0);
+	writel(0x3f01, ec + EC_TSO_CFG_TUNNEL);
+	writel(EC_MAC_GEN_SWAP_INPUT, ec + EC_MAC_GEN);
+	writel(TMI_SWAP_BYTES | TMI_EN_FWD_TO_RX, ec + EC_TMI_TX_CFG);
+	writel(0x3fb, ec + EC_TFW_UDMA0_FWD_DEC);
+	writel(1, ec + EC_RFW_DEFAULT_OPT_1);
+	writel(0, ec + EC_RFW_VID_ADDR);
+	writel(0, ec + EC_RFW_VID_DATA);
+	writel(0, ec + EC_RFW_THASH_CFG_1);
+	al_eth_epe_init(adapter);
+	al_rmw(ec + EC_TSO_IN_CFG, TSO_IN_CFG_PAD, 0);
+}
+
+static void al_eth_rx_fwd_init(struct al_eth_adapter *adapter)
+{
+	void __iomem *ec = adapter->ec;
+	u32 fsm;
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		writel(i, ec + EC_RFW_PBITS_ADDR);
+		writel(i, ec + EC_RFW_PBITS_DATA);
+		writel(i >> 1, ec + EC_RFW_PRIO_QUEUE(i));
+	}
+	writel(CTRL_DEF_RSS, ec + EC_RFW_CTRL_TABLE_DEF);
+
+	for (i = 0; i < AL_ETH_RSS_KEY_SIZE / 4; i++)
+		writel(get_unaligned_le32(&adapter->rss_key[i * 4]),
+		       ec + EC_RFW_HASH_KEY(i));
+	for (i = 0; i < AL_ETH_THASH_ENTRIES; i++) {
+		writel(i, ec + EC_RFW_THASH_ADDR);
+		writel(FIELD_PREP(THASH_QUEUE,
+				  ethtool_rxfh_indir_default(i, AL_ETH_NUM_QUEUES)),
+		       ec + EC_RFW_THASH_DATA);
+	}
+	/* Hash TCP and UDP on four tuples, other IP on two, the rest to queue 0. */
+	for (i = 0; i < AL_ETH_FSM_ENTRIES; i++) {
+		switch (i & 7) {
+		case 0 ... 3:
+			fsm = 0x5;
+			break;
+		case 4 ... 5:
+			fsm = 0x4;
+			break;
+		default:
+			fsm = 0x8;
+		}
+		writel(i, ec + EC_RFW_FSM_ADDR);
+		writel(fsm, ec + EC_RFW_FSM_DATA);
+	}
+}
+
 void al_eth_set_frame_len(struct al_eth_adapter *adapter, int mtu)
 {
 	u32 max = mtu + ETH_HLEN + ETH_FCS_LEN + VLAN_HLEN;
@@ -222,6 +381,8 @@ int al_eth_hw_init(struct al_eth_adapter *adapter)
 	ret = al_eth_udma_init(adapter);
 	if (ret)
 		return ret;
+	al_eth_ec_init(adapter);
+	al_eth_rx_fwd_init(adapter);
 	al_eth_set_frame_len(adapter, adapter->netdev->mtu);
 	al_eth_pause_config(adapter, false, false);
 	return 0;
@@ -260,6 +421,21 @@ void al_eth_mac_link_up(struct al_eth_adapter *adapter, int speed, int duplex,
 	al_eth_pause_config(adapter, tx_pause, rx_pause);
 }
 
+/* An RX queue keeps prefetched buffers until its reset, so it only waits for BUSY. */
+static void al_eth_queue_reset(struct al_eth_adapter *adapter, void __iomem *q,
+			       u32 sw_ctrl, u32 idle)
+{
+	u32 v;
+
+	al_rmw(q + Q_CFG, Q_CFG_EN_PREF | Q_CFG_EN_STREAM, 0);
+	if (readl_poll_timeout(q + Q_STATUS, v, !(v & idle), 10, 10000) ||
+	    readl_poll_timeout(q + Q_DCP, v,
+			       !((v ^ readl(q + Q_CRHP)) & Q_PTR_OFFSET),
+			       10, 10000))
+		netdev_warn(adapter->netdev, "UDMA queue did not drain\n");
+	writel(Q_SW_CTRL_RST_Q, q + sw_ctrl);
+}
+
 void al_eth_hw_stop(struct al_eth_adapter *adapter)
 {
 	void __iomem *s2m = adapter->udma + UDMA_S2M;
@@ -282,9 +458,46 @@ void al_eth_hw_stop(struct al_eth_adapter *adapter)
 	writel(~0, s2m + S2M_CLEAR_CTRL);
 	udelay(1);
 
+	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
+		al_eth_queue_reset(adapter, adapter->tx_ring[q].regs,
+				   M2S_Q_SW_CTRL,
+				   Q_STATUS_PREFETCH | Q_STATUS_BUSY);
+		al_eth_queue_reset(adapter, adapter->rx_ring[q].regs,
+				   S2M_Q_SW_CTRL, Q_STATUS_BUSY);
+	}
 	al_eth_udma_set_state(adapter, UDMA_M2S, UDMA_CHANGE_DIS);
 	al_eth_udma_set_state(adapter, UDMA_S2M, UDMA_CHANGE_DIS);
 	al_eth_pause_config(adapter, false, false);
+}
+
+static void al_eth_queue_base(struct al_eth_ring *ring)
+{
+	writel(lower_32_bits(ring->desc_dma), ring->regs + Q_DRBP_LOW);
+	writel(upper_32_bits(ring->desc_dma), ring->regs + Q_DRBP_HIGH);
+	writel(ring->mask + 1, ring->regs + Q_DRL);
+}
+
+void al_eth_tx_queue_init(struct al_eth_ring *ring)
+{
+	al_rmw(ring->regs + M2S_Q_RLIMIT_MASK, M2S_RLIMIT_INTERNAL_PAUSE_DMB, 0);
+	al_rmw(ring->regs + M2S_Q_DWRR_CFG_3, M2S_Q_DWRR_WEIGHT,
+	       FIELD_PREP(M2S_Q_DWRR_WEIGHT, 1));
+	al_eth_queue_base(ring);
+	/* No completion ring: completions are read from the head pointer. */
+	al_rmw(ring->regs + M2S_Q_COMP_CFG, Q_COMP_EN_RING_UPDATE,
+	       Q_COMP_DIS_COAL);
+	al_rmw(ring->regs + Q_CFG, 0, Q_CFG_EN_PREF | Q_CFG_EN_STREAM);
+}
+
+void al_eth_rx_queue_init(struct al_eth_ring *ring)
+{
+	al_eth_queue_base(ring);
+	writel(lower_32_bits(ring->cdesc_dma), ring->regs + Q_CRBP_LOW);
+	writel(upper_32_bits(ring->cdesc_dma), ring->regs + Q_CRBP_HIGH);
+	al_rmw(ring->regs + S2M_Q_COMP_CFG, Q_COMP_DIS_COAL,
+	       Q_COMP_EN_RING_UPDATE);
+	writel(S2M_COAL_SB_CLOCKS, ring->regs + S2M_Q_COMP_CFG_2);
+	al_rmw(ring->regs + Q_CFG, 0, Q_CFG_EN_PREF | Q_CFG_EN_STREAM);
 }
 
 void al_eth_irq_config(struct al_eth_adapter *adapter)
@@ -333,6 +546,16 @@ void al_eth_irq_mask_all(struct al_eth_adapter *adapter)
 		writel(~0, main + IOFIC_GRP(g) + IOFIC_MASK);
 }
 
+/* An aborted engine raises no error cause, so the state is checked too. */
+bool al_eth_udma_aborted(struct al_eth_adapter *adapter)
+{
+	u32 m2s = readl(adapter->udma + UDMA_M2S + UDMA_STATE);
+	u32 s2m = readl(adapter->udma + UDMA_S2M + UDMA_STATE);
+
+	return (m2s & UDMA_STATE_ABORT & ~(m2s << 1)) ||
+	       (s2m & UDMA_STATE_ABORT & ~(s2m << 1));
+}
+
 /* Clear the secondary causes until both read zero, so no edge is lost.
  * Masked causes latch too, so they are left out. */
 void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
@@ -355,6 +578,38 @@ void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 		*s2m |= r;
 	}
 	readl(adapter->udma + IOFIC_MAIN + IOFIC_GRP(IOFIC_GRP_D) + IOFIC_CAUSE);
+}
+
+static void al_mac_table_write(struct al_eth_adapter *adapter, int idx,
+			       const u8 *a, const u8 *m, u32 ctrl)
+{
+	void __iomem *e = adapter->ec + EC_FWD_MAC(idx);
+
+	writel((u32)a[2] << 24 | a[3] << 16 | a[4] << 8 | a[5], e + FWD_MAC_DATA_L);
+	writel(a[0] << 8 | a[1], e + FWD_MAC_DATA_H);
+	writel((u32)m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], e + FWD_MAC_MASK_L);
+	writel(m[0] << 8 | m[1], e + FWD_MAC_MASK_H);
+	writel(ctrl, e + FWD_MAC_CTRL);
+}
+
+void al_eth_mac_table_set(struct al_eth_adapter *adapter, int idx,
+			  const u8 *addr, const u8 *mask, bool accept)
+{
+	al_mac_table_write(adapter, idx, addr, mask, FWD_MAC_RX_VALID |
+			   (accept ? FWD_MAC_UDMA0 : FWD_MAC_DROP));
+}
+
+void al_eth_get_hw_addr(struct al_eth_adapter *adapter, u8 *addr)
+{
+	u32 lo = readl(adapter->ec + EC_FWD_MAC(0) + FWD_MAC_DATA_L);
+	u32 hi = readl(adapter->ec + EC_FWD_MAC(0) + FWD_MAC_DATA_H);
+
+	addr[0] = hi >> 8;
+	addr[1] = hi;
+	addr[2] = lo >> 24;
+	addr[3] = lo >> 16;
+	addr[4] = lo >> 8;
+	addr[5] = lo;
 }
 
 /* One lock register, shared by every port's MDIO master. */
