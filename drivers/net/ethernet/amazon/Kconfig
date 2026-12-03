@@ -28,4 +28,15 @@ config ENA_ETHERNET
 	  To compile this driver as a module, choose M here.
 	  The module will be called ena.
 
+config AL_ETH
+	tristate "Annapurna Labs Alpine Ethernet support"
+	depends on PCI_MSI && (ARCH_ALPINE || COMPILE_TEST)
+	depends on OF
+	help
+	  This driver supports the Ethernet controllers integrated in
+	  Annapurna Labs Alpine SoCs.
+
+	  To compile this driver as a module, choose M here.
+	  The module will be called al_eth.
+
 endif #NET_VENDOR_AMAZON
