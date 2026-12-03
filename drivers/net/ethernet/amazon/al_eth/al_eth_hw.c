@@ -82,6 +82,40 @@ static const u32 al_eth_epe_act[][6] = {
 	{ 0x2800000, 0x0, 0x0, 0x0, 0x1, 0x400000 },
 };
 
+/* Counter offsets for the 1G MAC and the 10G MAC of revision 1 parts. */
+static const u16 al_eth_mac_stat_regs[AL_MS_NUM][2] = {
+	[AL_MS_TX_FRAMES]	= { 0x068, 0x480 },
+	[AL_MS_RX_FRAMES]	= { 0x06c, 0x488 },
+	[AL_MS_FCS_ERR]		= { 0x070, 0x490 },
+	[AL_MS_ALIGN_ERR]	= { 0x074, 0x498 },
+	[AL_MS_TX_OCTETS]	= { 0x078, 0x4d0 },	/* 10G: ifOutOctets, 64 bit */
+	[AL_MS_RX_OCTETS]	= { 0x07c, 0x4d8 },	/* 10G: ifInOctets, 64 bit */
+	[AL_MS_TX_PAUSE]	= { 0x080, 0x4a0 },
+	[AL_MS_RX_PAUSE]	= { 0x084, 0x4a8 },
+	[AL_MS_IN_ERR]		= { 0x088, 0x590 },
+	[AL_MS_OUT_ERR]		= { 0x08c, 0x4f8 },
+	[AL_MS_RX_MCAST]	= { 0x094, 0x4e8 },
+	[AL_MS_RX_BCAST]	= { 0x098, 0x4f0 },
+	[AL_MS_TX_MCAST]	= { 0x0a4, 0x510 },
+	[AL_MS_TX_BCAST]	= { 0x0a8, 0x518 },
+	[AL_MS_DROP]		= { 0x0ac, 0x520 },
+	[AL_MS_UNDERSIZE]	= { 0x0b8, 0x538 },
+	[AL_MS_OVERSIZE]	= { 0x0bc, 0x578 },
+	[AL_MS_FRAGMENTS]	= { 0x0e0, 0x588 },
+	[AL_MS_JABBERS]		= { 0x0dc, 0x580 },
+	[AL_MS_TOO_LONG]	= { 0, 0x4b0 },
+	[AL_MS_IN_RANGE]	= { 0, 0x4b8 },
+	[AL_MS_TX_VLAN]		= { 0, 0x4c0 },
+	[AL_MS_RX_VLAN]		= { 0, 0x4c8 },
+	[AL_MS_HIST + 0]	= { 0x0c0, 0x540 },
+	[AL_MS_HIST + 1]	= { 0x0c4, 0x548 },
+	[AL_MS_HIST + 2]	= { 0x0c8, 0x550 },
+	[AL_MS_HIST + 3]	= { 0x0cc, 0x558 },
+	[AL_MS_HIST + 4]	= { 0x0d0, 0x560 },
+	[AL_MS_HIST + 5]	= { 0x0d4, 0x568 },
+	[AL_MS_HIST + 6]	= { 0x0d8, 0x570 },
+};
+
 static void al_rmw(void __iomem *reg, u32 clear, u32 set)
 {
 	writel((readl(reg) & ~clear) | set, reg);
@@ -578,6 +612,45 @@ void al_eth_udma_errors(struct al_eth_adapter *adapter, u32 *m2s, u32 *s2m)
 		*s2m |= r;
 	}
 	readl(adapter->udma + IOFIC_MAIN + IOFIC_GRP(IOFIC_GRP_D) + IOFIC_CAUSE);
+}
+
+/* The 10G MAC's octet counters are 64 bit, all others 32. */
+static bool al_eth_mac_stat_wide(struct al_eth_adapter *adapter, int i)
+{
+	return adapter->advanced && (i == AL_MS_TX_OCTETS || i == AL_MS_RX_OCTETS);
+}
+
+static u64 al_eth_mac_stat_read(struct al_eth_adapter *adapter, int i)
+{
+	u16 off = al_eth_mac_stat_regs[i][adapter->advanced];
+	u32 hi, lo;
+
+	if (!off)
+		return 0;
+	if (!al_eth_mac_stat_wide(adapter, i))
+		return readl(adapter->mac + off);
+	do {
+		hi = readl(adapter->mac + off + 4);
+		lo = readl(adapter->mac + off);
+	} while (hi != readl(adapter->mac + off + 4));
+	return (u64)hi << 32 | lo;
+}
+
+/* The counters wrap and do not clear on read: add the change since last time. */
+void al_eth_mac_stats_update(struct al_eth_adapter *adapter, bool count)
+{
+	u64 v, delta;
+	int i;
+
+	for (i = 0; i < AL_MS_NUM; i++) {
+		v = al_eth_mac_stat_read(adapter, i);
+		delta = v - adapter->mac_last[i];
+		if (!al_eth_mac_stat_wide(adapter, i))
+			delta = (u32)delta;
+		if (count)
+			adapter->mac_stats[i] += delta;
+		adapter->mac_last[i] = v;
+	}
 }
 
 static void al_mac_table_write(struct al_eth_adapter *adapter, int idx,

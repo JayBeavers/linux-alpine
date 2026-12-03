@@ -4,6 +4,7 @@
 
 #include <linux/netdevice.h>
 #include <linux/phylink.h>
+#include <linux/spinlock.h>
 #include <linux/u64_stats_sync.h>
 #include <linux/workqueue.h>
 #include <net/page_pool/types.h>
@@ -82,6 +83,34 @@ struct al_eth_ring {
 	};
 };
 
+enum al_eth_mac_stat {
+	AL_MS_TX_FRAMES,
+	AL_MS_RX_FRAMES,
+	AL_MS_FCS_ERR,
+	AL_MS_ALIGN_ERR,
+	AL_MS_TX_OCTETS,
+	AL_MS_RX_OCTETS,
+	AL_MS_TX_PAUSE,
+	AL_MS_RX_PAUSE,
+	AL_MS_IN_ERR,
+	AL_MS_OUT_ERR,
+	AL_MS_RX_MCAST,
+	AL_MS_RX_BCAST,
+	AL_MS_TX_MCAST,
+	AL_MS_TX_BCAST,
+	AL_MS_DROP,
+	AL_MS_UNDERSIZE,
+	AL_MS_OVERSIZE,
+	AL_MS_FRAGMENTS,
+	AL_MS_JABBERS,
+	AL_MS_TOO_LONG,
+	AL_MS_IN_RANGE,
+	AL_MS_TX_VLAN,
+	AL_MS_RX_VLAN,
+	AL_MS_HIST,		/* seven length buckets from 64 bytes up */
+	AL_MS_NUM = AL_MS_HIST + 7,
+};
+
 struct al_eth_adapter {
 	struct net_device *netdev;
 	struct pci_dev *pdev;
@@ -103,6 +132,11 @@ struct al_eth_adapter {
 	unsigned long last_reset;
 	struct delayed_work service_task;
 	char irq_name[IFNAMSIZ + 16];
+	spinlock_t stats_lock;		/* MAC counter totals */
+	bool stats_live;		/* MAC clocked and counting */
+	u64 mac_stats[AL_MS_NUM];
+	u64 mac_last[AL_MS_NUM];
+	unsigned int service_runs;	/* MAC counters fold every tenth */
 };
 
 /* al_eth_hw.c */
@@ -120,6 +154,7 @@ void al_eth_mac_table_clear(struct al_eth_adapter *adapter, int idx);
 void al_eth_get_hw_addr(struct al_eth_adapter *adapter, u8 *addr);
 void al_eth_tx_queue_init(struct al_eth_ring *ring);
 void al_eth_rx_queue_init(struct al_eth_ring *ring);
+void al_eth_mac_stats_update(struct al_eth_adapter *adapter, bool count);
 void al_eth_irq_config(struct al_eth_adapter *adapter);
 void al_eth_irq_unmask_all(struct al_eth_adapter *adapter);
 void al_eth_irq_mask_all(struct al_eth_adapter *adapter);

@@ -329,7 +329,9 @@ static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 	ring->skb = NULL;
 	if (flags & (CDESC_ERROR | CDESC_ETH_ERROR)) {
 		dev_kfree_skb_any(skb);
-		al_eth_ring_stat_inc(ring, &ring->stats.errors);
+		/* The MAC counts the frames it flagged. */
+		if (!(flags & CDESC_ETH_ERROR))
+			al_eth_ring_stat_inc(ring, &ring->stats.errors);
 		return true;
 	}
 
@@ -623,6 +625,34 @@ static void al_eth_napi_enable(struct al_eth_adapter *adapter, bool enable)
 	}
 }
 
+/* Fold the MAC counters into the totals; @s, if given, gets a copy. */
+static void al_eth_mac_stats_get(struct al_eth_adapter *adapter, u64 *s)
+{
+	spin_lock_bh(&adapter->stats_lock);
+	if (adapter->stats_live)
+		al_eth_mac_stats_update(adapter, true);
+	if (s)
+		memcpy(s, adapter->mac_stats, sizeof(adapter->mac_stats));
+	spin_unlock_bh(&adapter->stats_lock);
+}
+
+static void al_eth_stats_start(struct al_eth_adapter *adapter)
+{
+	spin_lock_bh(&adapter->stats_lock);
+	al_eth_mac_stats_update(adapter, false);
+	adapter->stats_live = true;
+	spin_unlock_bh(&adapter->stats_lock);
+}
+
+/* The next reset clears the counters: take what they hold now. */
+static void al_eth_stats_stop(struct al_eth_adapter *adapter)
+{
+	al_eth_mac_stats_get(adapter, NULL);
+	spin_lock_bh(&adapter->stats_lock);
+	adapter->stats_live = false;
+	spin_unlock_bh(&adapter->stats_lock);
+}
+
 /* A vector masked with no poll pending, for two checks running, never fires. */
 static void al_eth_check_stall(struct al_eth_ring *ring, int grp)
 {
@@ -663,6 +693,8 @@ static void al_eth_service_task(struct work_struct *work)
 		WRITE_ONCE(adapter->reset_pending, false);
 		schedule_work(&adapter->reset_task);
 	}
+	if (++adapter->service_runs % 10 == 0)
+		al_eth_mac_stats_get(adapter, NULL);
 	local_bh_disable();
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
 		struct al_eth_ring *rx = &adapter->rx_ring[q];
@@ -693,6 +725,7 @@ static int al_eth_up(struct al_eth_adapter *adapter)
 	ret = al_eth_hw_init(adapter);
 	if (ret)
 		goto err_rings;
+	al_eth_stats_start(adapter);
 
 	al_eth_mac_table_set(adapter, 0, dev->dev_addr, al_eth_mask_all, true);
 	al_eth_mac_table_set(adapter, AL_ETH_BC_IDX, dev->broadcast,
@@ -729,6 +762,7 @@ static int al_eth_up(struct al_eth_adapter *adapter)
 	return 0;
 
 err_hw:
+	al_eth_stats_stop(adapter);
 	al_eth_hw_stop(adapter);
 err_rings:
 	al_eth_free_rings(adapter);
@@ -756,6 +790,7 @@ static void al_eth_down(struct al_eth_adapter *adapter)
 		synchronize_irq(pci_irq_vector(pdev, AL_ETH_MSIX_TX(q)));
 	}
 	al_eth_hw_stop(adapter);
+	al_eth_stats_stop(adapter);
 	al_eth_free_irqs(adapter);
 	al_eth_free_rings(adapter);
 }
@@ -867,6 +902,7 @@ static void al_eth_get_stats64(struct net_device *dev,
 {
 	struct al_eth_adapter *adapter = netdev_priv(dev);
 	struct al_eth_ring_totals t;
+	u64 m[AL_MS_NUM];
 	int q;
 
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
@@ -880,6 +916,16 @@ static void al_eth_get_stats64(struct net_device *dev,
 		s->rx_errors += t.errors;
 		s->rx_dropped += t.alloc_fail;
 	}
+
+	al_eth_mac_stats_get(adapter, m);
+	s->multicast = m[AL_MS_RX_MCAST];
+	s->rx_errors += m[AL_MS_IN_ERR];
+	s->tx_errors = m[AL_MS_OUT_ERR];
+	s->rx_crc_errors = m[AL_MS_FCS_ERR];
+	s->rx_frame_errors = m[AL_MS_ALIGN_ERR];
+	s->rx_length_errors = m[AL_MS_UNDERSIZE] + m[AL_MS_OVERSIZE] +
+			      m[AL_MS_FRAGMENTS] + m[AL_MS_JABBERS];
+	s->rx_missed_errors = m[AL_MS_DROP];
 }
 
 static int al_eth_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
@@ -900,6 +946,47 @@ static const struct net_device_ops al_eth_netdev_ops = {
 	.ndo_tx_timeout		= al_eth_tx_timeout,
 	.ndo_get_stats64	= al_eth_get_stats64,
 	.ndo_eth_ioctl		= al_eth_ioctl,
+};
+
+static void al_eth_get_queue_stats_rx(struct net_device *dev, int idx,
+				      struct netdev_queue_stats_rx *rx)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	struct al_eth_ring_totals t;
+
+	al_eth_ring_totals(&adapter->rx_ring[idx], &t);
+	rx->packets = t.packets;
+	rx->bytes = t.bytes;
+	rx->alloc_fail = t.alloc_fail;
+}
+
+static void al_eth_get_queue_stats_tx(struct net_device *dev, int idx,
+				      struct netdev_queue_stats_tx *tx)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	struct al_eth_ring_totals t;
+
+	al_eth_ring_totals(&adapter->tx_ring[idx], &t);
+	tx->packets = t.packets;
+	tx->bytes = t.bytes;
+}
+
+/* All queues always exist, so nothing is counted outside them. */
+static void al_eth_get_base_stats(struct net_device *dev,
+				  struct netdev_queue_stats_rx *rx,
+				  struct netdev_queue_stats_tx *tx)
+{
+	rx->packets = 0;
+	rx->bytes = 0;
+	rx->alloc_fail = 0;
+	tx->packets = 0;
+	tx->bytes = 0;
+}
+
+static const struct netdev_stat_ops al_eth_stat_ops = {
+	.get_queue_stats_rx	= al_eth_get_queue_stats_rx,
+	.get_queue_stats_tx	= al_eth_get_queue_stats_tx,
+	.get_base_stats		= al_eth_get_base_stats,
 };
 
 static void al_eth_get_drvinfo(struct net_device *dev,
@@ -970,6 +1057,80 @@ static void al_eth_get_channels(struct net_device *dev,
 	ch->tx_count = AL_ETH_NUM_QUEUES;
 }
 
+/* 802.3 octet counts exclude addresses, type, FCS and VLAN tags. */
+static u64 al_eth_octets(struct al_eth_adapter *adapter, const u64 *m,
+			 int octets, int frames, int vlan)
+{
+	if (!adapter->advanced)
+		return m[octets];
+	return m[octets] - 18 * m[frames] - 4 * m[vlan];
+}
+
+static void al_eth_get_eth_mac_stats(struct net_device *dev,
+				     struct ethtool_eth_mac_stats *mac)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	u64 m[AL_MS_NUM];
+
+	al_eth_mac_stats_get(adapter, m);
+	mac->FramesTransmittedOK = m[AL_MS_TX_FRAMES];
+	mac->FramesReceivedOK = m[AL_MS_RX_FRAMES];
+	mac->FrameCheckSequenceErrors = m[AL_MS_FCS_ERR];
+	mac->AlignmentErrors = m[AL_MS_ALIGN_ERR];
+	mac->OctetsTransmittedOK = al_eth_octets(adapter, m, AL_MS_TX_OCTETS,
+						 AL_MS_TX_FRAMES, AL_MS_TX_VLAN);
+	mac->OctetsReceivedOK = al_eth_octets(adapter, m, AL_MS_RX_OCTETS,
+					      AL_MS_RX_FRAMES, AL_MS_RX_VLAN);
+	mac->MulticastFramesXmittedOK = m[AL_MS_TX_MCAST];
+	mac->BroadcastFramesXmittedOK = m[AL_MS_TX_BCAST];
+	mac->MulticastFramesReceivedOK = m[AL_MS_RX_MCAST];
+	mac->BroadcastFramesReceivedOK = m[AL_MS_RX_BCAST];
+	if (adapter->advanced) {
+		mac->InRangeLengthErrors = m[AL_MS_IN_RANGE];
+		mac->FrameTooLongErrors = m[AL_MS_TOO_LONG];
+	}
+}
+
+static void al_eth_get_pause_stats(struct net_device *dev,
+				   struct ethtool_pause_stats *pause)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	u64 m[AL_MS_NUM];
+
+	al_eth_mac_stats_get(adapter, m);
+	pause->tx_pause_frames = m[AL_MS_TX_PAUSE];
+	pause->rx_pause_frames = m[AL_MS_RX_PAUSE];
+}
+
+static const struct ethtool_rmon_hist_range al_eth_rmon_ranges[] = {
+	{    64,    64 },
+	{    65,   127 },
+	{   128,   255 },
+	{   256,   511 },
+	{   512,  1023 },
+	{  1024,  1518 },
+	{  1519, AL_ETH_MAX_FRAME },
+	{}
+};
+
+static void al_eth_get_rmon_stats(struct net_device *dev,
+				  struct ethtool_rmon_stats *rmon,
+				  const struct ethtool_rmon_hist_range **ranges)
+{
+	struct al_eth_adapter *adapter = netdev_priv(dev);
+	u64 m[AL_MS_NUM];
+	int i;
+
+	al_eth_mac_stats_get(adapter, m);
+	rmon->undersize_pkts = m[AL_MS_UNDERSIZE];
+	rmon->oversize_pkts = m[AL_MS_OVERSIZE];
+	rmon->fragments = m[AL_MS_FRAGMENTS];
+	rmon->jabbers = m[AL_MS_JABBERS];
+	for (i = 0; i < ARRAY_SIZE(al_eth_rmon_ranges) - 1; i++)
+		rmon->hist[i] = m[AL_MS_HIST + i];
+	*ranges = al_eth_rmon_ranges;
+}
+
 static const struct ethtool_ops al_eth_ethtool_ops = {
 	.get_drvinfo		= al_eth_get_drvinfo,
 	.get_link		= ethtool_op_get_link,
@@ -980,6 +1141,9 @@ static const struct ethtool_ops al_eth_ethtool_ops = {
 	.set_pauseparam		= al_eth_set_pauseparam,
 	.get_ringparam		= al_eth_get_ringparam,
 	.get_channels		= al_eth_get_channels,
+	.get_eth_mac_stats	= al_eth_get_eth_mac_stats,
+	.get_pause_stats	= al_eth_get_pause_stats,
+	.get_rmon_stats		= al_eth_get_rmon_stats,
 };
 
 static struct al_eth_adapter *to_adapter(struct phylink_config *config)
@@ -1134,6 +1298,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	INIT_DELAYED_WORK(&adapter->service_task, al_eth_service_task);
 	adapter->last_reset = jiffies - AL_ETH_RESET_INTERVAL;
 	netdev_rss_key_fill(adapter->rss_key, sizeof(adapter->rss_key));
+	spin_lock_init(&adapter->stats_lock);
 
 	ret = of_get_phy_mode(np, &adapter->phy_mode);
 	if (ret)
@@ -1177,6 +1342,7 @@ static int al_eth_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	dev->netdev_ops = &al_eth_netdev_ops;
 	dev->ethtool_ops = &al_eth_ethtool_ops;
+	dev->stat_ops = &al_eth_stat_ops;
 	dev->watchdog_timeo = 5 * HZ;
 	dev->min_mtu = ETH_MIN_MTU;
 	dev->max_mtu = AL_ETH_MAX_FRAME - ETH_HLEN - ETH_FCS_LEN - VLAN_HLEN;
