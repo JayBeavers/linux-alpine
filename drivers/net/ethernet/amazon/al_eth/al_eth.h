@@ -10,7 +10,8 @@
 #include <net/page_pool/types.h>
 
 #define AL_ETH_NUM_QUEUES	4
-#define AL_ETH_RING_SIZE	512
+#define AL_ETH_TX_RING_SIZE	512
+#define AL_ETH_RX_RING_SIZE	1024
 #define AL_ETH_MAX_TX_DESCS	20	/* per packet, UDMA prefetch limit */
 #define AL_ETH_MAX_RX_DESCS	19
 #define AL_ETH_MAX_FRAME	10000
@@ -60,6 +61,7 @@ struct al_eth_ring {
 	dma_addr_t desc_dma;
 	u32 next_to_use;
 	u32 next_to_clean;
+	u32 mask;			/* ring size - 1 */
 	u8 ring_id;			/* submission phase */
 	u8 comp_ring_id;		/* completion phase */
 	int qid;

@@ -515,7 +515,7 @@ static void al_eth_queue_base(struct al_eth_ring *ring)
 {
 	writel(lower_32_bits(ring->desc_dma), ring->regs + Q_DRBP_LOW);
 	writel(upper_32_bits(ring->desc_dma), ring->regs + Q_DRBP_HIGH);
-	writel(AL_ETH_RING_SIZE, ring->regs + Q_DRL);
+	writel(ring->mask + 1, ring->regs + Q_DRL);
 }
 
 void al_eth_tx_queue_init(struct al_eth_ring *ring)

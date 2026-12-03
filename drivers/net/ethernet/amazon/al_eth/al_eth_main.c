@@ -24,7 +24,6 @@
 #include "al_eth_regs.h"
 
 #define DRV_NAME		"al_eth"
-#define AL_ETH_RING_MASK	(AL_ETH_RING_SIZE - 1)
 #define AL_ETH_TX_WAKE_THRESH	(AL_ETH_MAX_TX_DESCS * 2)
 #define AL_ETH_RESET_INTERVAL	(10 * HZ)
 #define AL_ETH_SERVICE_INTERVAL	HZ
@@ -86,7 +85,7 @@ static u32 al_eth_ring_advance(struct al_eth_ring *ring)
 {
 	u32 idx = ring->next_to_use;
 
-	WRITE_ONCE(ring->next_to_use, (idx + 1) & AL_ETH_RING_MASK);
+	WRITE_ONCE(ring->next_to_use, (idx + 1) & ring->mask);
 	if (!ring->next_to_use)
 		ring->ring_id = (ring->ring_id + 1) & 3;
 	return idx;
@@ -95,7 +94,7 @@ static u32 al_eth_ring_advance(struct al_eth_ring *ring)
 static u32 al_eth_tx_free(struct al_eth_ring *ring)
 {
 	return (READ_ONCE(ring->next_to_clean) - READ_ONCE(ring->next_to_use) - 1) &
-	       AL_ETH_RING_MASK;
+	       ring->mask;
 }
 
 static void al_eth_tx_unmap(struct device *dev, struct al_eth_tx_buf *buf)
@@ -299,9 +298,9 @@ static netdev_tx_t al_eth_start_xmit(struct sk_buff *skb, struct net_device *dev
 
 unmap:
 	while (ring->next_to_use != first) {
-		idx = (ring->next_to_use - 1) & AL_ETH_RING_MASK;
+		idx = (ring->next_to_use - 1) & ring->mask;
 		WRITE_ONCE(ring->next_to_use, idx);
-		if (idx == AL_ETH_RING_MASK)
+		if (idx == ring->mask)
 			ring->ring_id = (ring->ring_id - 1) & 3;
 		al_eth_tx_unmap(ddev, &ring->tx_buf[idx]);
 	}
@@ -316,13 +315,13 @@ static bool al_eth_tx_clean(struct al_eth_ring *ring, int budget)
 {
 	struct al_eth_adapter *adapter = ring->adapter;
 	struct netdev_queue *txq = netdev_get_tx_queue(adapter->netdev, ring->qid);
-	u32 head = readl(ring->regs + Q_CRHP) & AL_ETH_RING_MASK;
+	u32 head = readl(ring->regs + Q_CRHP) & ring->mask;
 	unsigned int pkts = 0, bytes = 0;
 	u32 ntc = ring->next_to_clean;
 	bool partial = false;
 
-	if (((head - ntc) & AL_ETH_RING_MASK) >
-	    ((READ_ONCE(ring->next_to_use) - ntc) & AL_ETH_RING_MASK)) {
+	if (((head - ntc) & ring->mask) >
+	    ((READ_ONCE(ring->next_to_use) - ntc) & ring->mask)) {
 		if (net_ratelimit())
 			netdev_err(adapter->netdev, "TX queue %d: head %u past tail\n",
 				   ring->qid, head);
@@ -341,7 +340,7 @@ static bool al_eth_tx_clean(struct al_eth_ring *ring, int budget)
 			al_eth_schedule_reset(adapter);
 			break;
 		}
-		if (((head - ntc) & AL_ETH_RING_MASK) < n) {
+		if (((head - ntc) & ring->mask) < n) {
 			partial = true;
 			break;
 		}
@@ -349,7 +348,7 @@ static bool al_eth_tx_clean(struct al_eth_ring *ring, int budget)
 		bytes += buf->bytes;
 		for (i = 0; i < n; i++) {
 			al_eth_tx_unmap(&adapter->pdev->dev, &ring->tx_buf[ntc]);
-			ntc = (ntc + 1) & AL_ETH_RING_MASK;
+			ntc = (ntc + 1) & ring->mask;
 		}
 		buf->skb = NULL;
 		napi_consume_skb(skb, budget);
@@ -377,7 +376,7 @@ static int al_eth_tx_poll(struct napi_struct *napi, int budget)
 static int al_eth_rx_refill(struct al_eth_ring *ring, gfp_t gfp)
 {
 	u32 avail = (ring->next_to_clean - ring->next_to_use - 1) &
-		    AL_ETH_RING_MASK;
+		    ring->mask;
 	u32 n;
 
 	for (n = 0; n < avail; n++) {
@@ -444,7 +443,7 @@ static bool al_eth_rx_one(struct al_eth_ring *ring, struct al_eth_cdesc *cd,
 	void *va = page_address(page);
 
 	ring->rx_page[ring->next_to_clean] = NULL;
-	ring->next_to_clean = (ring->next_to_clean + 1) & AL_ETH_RING_MASK;
+	ring->next_to_clean = (ring->next_to_clean + 1) & ring->mask;
 	page_pool_dma_sync_for_cpu(ring->pool, page, 0, len);
 
 	if (!skb) {
@@ -510,7 +509,7 @@ static int al_eth_rx_poll(struct napi_struct *napi, int budget)
 			break;
 		dma_rmb();
 
-		ring->cdesc_next = (ring->cdesc_next + 1) & AL_ETH_RING_MASK;
+		ring->cdesc_next = (ring->cdesc_next + 1) & ring->mask;
 		if (!ring->cdesc_next)
 			ring->comp_ring_id = (ring->comp_ring_id + 1) & 3;
 
@@ -521,7 +520,7 @@ static int al_eth_rx_poll(struct napi_struct *napi, int budget)
 						true);
 			ring->rx_page[ring->next_to_clean] = NULL;
 			ring->next_to_clean = (ring->next_to_clean + 1) &
-					      AL_ETH_RING_MASK;
+					      ring->mask;
 			if (flags & DESC_LAST) {
 				ring->skb = NULL;
 				done++;
@@ -581,7 +580,6 @@ static irqreturn_t al_eth_mgmt_irq(int irq, void *data)
 static void al_eth_free_rings(struct al_eth_adapter *adapter)
 {
 	struct device *dev = &adapter->pdev->dev;
-	size_t dsize = AL_ETH_RING_SIZE * sizeof(struct al_eth_desc);
 	int q, i;
 
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
@@ -589,7 +587,7 @@ static void al_eth_free_rings(struct al_eth_adapter *adapter)
 		struct al_eth_ring *rx = &adapter->rx_ring[q];
 
 		if (tx->tx_buf) {
-			for (i = 0; i < AL_ETH_RING_SIZE; i++) {
+			for (i = 0; i < AL_ETH_TX_RING_SIZE; i++) {
 				al_eth_tx_unmap(dev, &tx->tx_buf[i]);
 				dev_kfree_skb_any(tx->tx_buf[i].skb);
 			}
@@ -598,11 +596,13 @@ static void al_eth_free_rings(struct al_eth_adapter *adapter)
 		kfree(tx->tx_buf);
 		tx->tx_buf = NULL;
 		if (tx->desc)
-			dma_free_coherent(dev, dsize, tx->desc, tx->desc_dma);
+			dma_free_coherent(dev, AL_ETH_TX_RING_SIZE *
+					  sizeof(struct al_eth_desc),
+					  tx->desc, tx->desc_dma);
 		tx->desc = NULL;
 
 		if (rx->rx_page) {
-			for (i = 0; i < AL_ETH_RING_SIZE; i++)
+			for (i = 0; i < AL_ETH_RX_RING_SIZE; i++)
 				if (rx->rx_page[i])
 					page_pool_put_full_page(rx->pool,
 								rx->rx_page[i],
@@ -617,10 +617,12 @@ static void al_eth_free_rings(struct al_eth_adapter *adapter)
 			page_pool_destroy(rx->pool);
 		rx->pool = NULL;
 		if (rx->desc)
-			dma_free_coherent(dev, dsize, rx->desc, rx->desc_dma);
+			dma_free_coherent(dev, AL_ETH_RX_RING_SIZE *
+					  sizeof(struct al_eth_desc),
+					  rx->desc, rx->desc_dma);
 		rx->desc = NULL;
 		if (rx->cdesc)
-			dma_free_coherent(dev, AL_ETH_RING_SIZE *
+			dma_free_coherent(dev, AL_ETH_RX_RING_SIZE *
 					  sizeof(struct al_eth_cdesc),
 					  rx->cdesc, rx->cdesc_dma);
 		rx->cdesc = NULL;
@@ -638,7 +640,6 @@ static void al_eth_ring_reset(struct al_eth_ring *ring)
 static int al_eth_alloc_rings(struct al_eth_adapter *adapter)
 {
 	struct device *dev = &adapter->pdev->dev;
-	size_t dsize = AL_ETH_RING_SIZE * sizeof(struct al_eth_desc);
 	int q;
 
 	for (q = 0; q < AL_ETH_NUM_QUEUES; q++) {
@@ -646,7 +647,7 @@ static int al_eth_alloc_rings(struct al_eth_adapter *adapter)
 		struct al_eth_ring *rx = &adapter->rx_ring[q];
 		struct page_pool_params pp = {
 			.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
-			.pool_size = AL_ETH_RING_SIZE,
+			.pool_size = AL_ETH_RX_RING_SIZE,
 			.nid = NUMA_NO_NODE,
 			.dev = dev,
 			.napi = &rx->napi,
@@ -659,17 +660,21 @@ static int al_eth_alloc_rings(struct al_eth_adapter *adapter)
 
 		al_eth_ring_reset(tx);
 		al_eth_ring_reset(rx);
+		tx->mask = AL_ETH_TX_RING_SIZE - 1;
+		rx->mask = AL_ETH_RX_RING_SIZE - 1;
 		rx->cdesc_next = 0;
 
-		tx->tx_buf = kcalloc(AL_ETH_RING_SIZE, sizeof(*tx->tx_buf),
+		tx->tx_buf = kcalloc(AL_ETH_TX_RING_SIZE, sizeof(*tx->tx_buf),
 				     GFP_KERNEL);
-		tx->desc = dma_alloc_coherent(dev, dsize, &tx->desc_dma,
-					      GFP_KERNEL);
-		rx->rx_page = kcalloc(AL_ETH_RING_SIZE, sizeof(*rx->rx_page),
+		tx->desc = dma_alloc_coherent(dev, AL_ETH_TX_RING_SIZE *
+					      sizeof(struct al_eth_desc),
+					      &tx->desc_dma, GFP_KERNEL);
+		rx->rx_page = kcalloc(AL_ETH_RX_RING_SIZE, sizeof(*rx->rx_page),
 				      GFP_KERNEL);
-		rx->desc = dma_alloc_coherent(dev, dsize, &rx->desc_dma,
-					      GFP_KERNEL);
-		rx->cdesc = dma_alloc_coherent(dev, AL_ETH_RING_SIZE *
+		rx->desc = dma_alloc_coherent(dev, AL_ETH_RX_RING_SIZE *
+					      sizeof(struct al_eth_desc),
+					      &rx->desc_dma, GFP_KERNEL);
+		rx->cdesc = dma_alloc_coherent(dev, AL_ETH_RX_RING_SIZE *
 					       sizeof(struct al_eth_cdesc),
 					       &rx->cdesc_dma, GFP_KERNEL);
 		if (!tx->tx_buf || !tx->desc || !rx->rx_page || !rx->desc ||
@@ -1184,10 +1189,10 @@ static void al_eth_get_ringparam(struct net_device *dev,
 				 struct kernel_ethtool_ringparam *kring,
 				 struct netlink_ext_ack *extack)
 {
-	ring->rx_max_pending = AL_ETH_RING_SIZE;
-	ring->tx_max_pending = AL_ETH_RING_SIZE;
-	ring->rx_pending = AL_ETH_RING_SIZE;
-	ring->tx_pending = AL_ETH_RING_SIZE;
+	ring->rx_max_pending = AL_ETH_RX_RING_SIZE;
+	ring->tx_max_pending = AL_ETH_TX_RING_SIZE;
+	ring->rx_pending = AL_ETH_RX_RING_SIZE;
+	ring->tx_pending = AL_ETH_TX_RING_SIZE;
 }
 
 static void al_eth_get_channels(struct net_device *dev,
