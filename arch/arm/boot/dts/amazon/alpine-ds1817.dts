@@ -405,7 +405,8 @@
 		reg = <0>;
 		spi-max-frequency = <25000000>;
 
-		/* DSM's RedBoot FIS layout; only the kernel, ramdisk and U-Boot environment slots are writable. */
+		/* DSM's RedBoot FIS layout with 0x0a0000 moved from the ramdisk slot to the kernel slot;
+		 * only the kernel, ramdisk and U-Boot environment slots are writable. */
 		partitions {
 			compatible = "fixed-partitions";
 			#address-cells = <1>;
@@ -419,12 +420,12 @@
 
 			partition@90000 {
 				label = "zImage";
-				reg = <0x90000 0x2e0000>;
+				reg = <0x90000 0x380000>;
 			};
 
-			partition@370000 {
+			partition@410000 {
 				label = "rd.gz";
-				reg = <0x370000 0x460000>;
+				reg = <0x410000 0x3c0000>;
 			};
 
 			partition@7d0000 {
